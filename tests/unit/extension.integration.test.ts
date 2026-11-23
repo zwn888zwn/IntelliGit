@@ -10,6 +10,7 @@ vi.mock("../../src/services/CopilotStatusBarController", () => ({
 vi.mock("../../src/services/DiffOverlayController", () => ({
     DiffOverlayController: class { dispose = vi.fn(); },
     showComparisonInOverlay: vi.fn(async () => undefined),
+    openMergeInOverlay: vi.fn(async (_uri, open: () => Promise<void>) => open()),
 }));
 
 type CommandHandler = (...args: unknown[]) => unknown;
@@ -2732,6 +2733,7 @@ describe("extension integration", () => {
 
     it("opens a conflicted file in the native editor without changing the index or file", async () => {
         const { activate } = await import("../../src/extension");
+        const { openMergeInOverlay } = await import("../../src/services/DiffOverlayController");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
             subscriptions: [],
@@ -2752,6 +2754,9 @@ describe("extension integration", () => {
 
         expect(executeCommandFallback).toHaveBeenCalledWith(
             "git.openMergeEditor", expect.objectContaining({ fsPath: "/repo-a/src/mixed.ts" }),
+        );
+        expect(openMergeInOverlay).toHaveBeenCalledWith(
+            expect.objectContaining({ fsPath: "/repo-a/src/mixed.ts" }), expect.any(Function),
         );
         expect(writeFile).not.toHaveBeenCalled();
         expect(gitOpsState.stageFile).not.toHaveBeenCalled();

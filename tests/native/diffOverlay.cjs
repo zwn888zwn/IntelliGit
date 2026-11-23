@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const vscode = require("vscode");
-const { DiffOverlayController, showComparisonInOverlay } = require("../../src/services/DiffOverlayController");
+const { DiffOverlayController, openMergeInOverlay, showComparisonInOverlay } = require("../../src/services/DiffOverlayController");
 const { registerDiffContentProvider, openCommitFileDiff, openBranchComparisonFileDiff, openWorkingTreeFileDiff } = require("../../src/services/diffService");
 
 const { CommitPanelViewProvider } = require("../../src/views/CommitPanelViewProvider");
@@ -32,6 +32,34 @@ exports.run = async () => {
     try {
         await vscode.window.showTextDocument(anchor, { preview: false });
         const main = vscode.window.tabGroups.activeTabGroup;
+        const [base, incoming, current, output] = ["base", "incoming", "current", "result"].map(
+            name => vscode.Uri.file(path.join(workspace, `merge-${name}.ts`)));
+        await Promise.all([
+            fs.writeFile(base.fsPath, "return add(1, 2);\n"),
+            fs.writeFile(incoming.fsPath, "return add(8, 2);\n"),
+            fs.writeFile(current.fsPath, "return add(1, 9);\n"),
+            fs.writeFile(output.fsPath, "<<<<<<< incoming\nreturn add(8, 2);\n=======\nreturn add(1, 9);\n>>>>>>> current\n"),
+        ]);
+        await openMergeInOverlay(output, async () => {
+            await vscode.commands.executeCommand("_open.mergeEditor", {
+                base, input1: incoming, input2: current, output,
+            });
+        });
+        const isMerge = tab => tab?.input?.result?.toString() === output.toString();
+        await until(() => vscode.window.tabGroups.activeTabGroup !== main &&
+            isMerge(vscode.window.tabGroups.activeTabGroup.activeTab), "native merge opens in the modal");
+        assert.equal(main.activeTab.input.uri.toString(), anchor.toString());
+        assert.equal(vscode.window.tabGroups.activeTabGroup.tabs.length, 1, "placeholder removed");
+        await vscode.commands.executeCommand("mergeEditor.acceptAllCombination");
+        await until(() => vscode.workspace.textDocuments.some(document =>
+            document.uri.toString() === output.toString() &&
+            document.getText() === "return add(8, 9);\n"), "All writes the merge result in the modal");
+        assert((await vscode.commands.executeCommand("mergeEditor.acceptMerge")).successful);
+        await until(() => vscode.window.tabGroups.all.length === 1 &&
+            main.activeTab?.input?.uri?.toString() === anchor.toString(), "Complete Merge returns to the previous tab");
+        assert.equal(await fs.readFile(output.fsPath, "utf8"), "return add(8, 9);\n");
+        console.log("PASS: native Merge Editor in modal, Accept All Combination, and Complete Merge");
+
         // Changed Files in the commit graph compares two snapshots. Its toolbar
         // should return to the existing working file even before the diff is clicked.
         await vscode.window.showTextDocument(modified, { preview: false });
@@ -234,6 +262,17 @@ exports.run = async () => {
         await until(() => vscode.window.tabGroups.all.length === 1, "close comparison");
 
         await vscode.workspace.getConfiguration("workbench.editor").update("useModal", "off", true);
+        await openMergeInOverlay(output, async () => {
+            await vscode.commands.executeCommand("_open.mergeEditor", {
+                base, input1: incoming, input2: current, output,
+            });
+        });
+        await until(() => isMerge(main.activeTab), "native merge stays docked when modal editors are off");
+        assert.equal(vscode.window.tabGroups.all.length, 1);
+        await until(() => vscode.window.visibleTextEditors.some(editor =>
+            editor.document.uri.toString() === output.toString()), "docked merge result is ready");
+        await vscode.commands.executeCommand("mergeEditor.acceptAllCombination");
+        assert((await vscode.commands.executeCommand("mergeEditor.acceptMerge")).successful);
         await vscode.commands.executeCommand("vscode.diff", original, modified, "Modal disabled");
         await delay(100);
         assert.equal(vscode.window.tabGroups.all.length, 1);

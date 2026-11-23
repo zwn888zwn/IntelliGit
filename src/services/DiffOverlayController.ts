@@ -42,6 +42,11 @@ export async function showComparisonInOverlay(
     return activeController?.showComparison(panel, recreatePanel);
 }
 
+export async function openMergeInOverlay(result: vscode.Uri, open: () => Promise<void>): Promise<void> {
+    if (activeController) await activeController.openMerge(result, open);
+    else await open();
+}
+
 /** Keeps native file diffs in a large overlay owned by the current project window. */
 export class DiffOverlayController implements vscode.Disposable {
     private readonly subscriptions: vscode.Disposable[];
@@ -258,6 +263,64 @@ export class DiffOverlayController implements vscode.Disposable {
         return pending;
     }
 
+    openMerge(result: vscode.Uri, open: () => Promise<void>): Promise<void> {
+        const pending = this.panelQueue.then(async () => {
+            await this.ready;
+            if (!this.enabled() || this.moving) {
+                await open();
+                return;
+            }
+            this.moving = true;
+            try {
+                await open();
+                await this.moveMergeToOverlay(result);
+            } finally {
+                this.moving = false;
+                this.schedule();
+            }
+        });
+        this.panelQueue = pending.catch(() => {});
+        return pending;
+    }
+
+    private async moveMergeToOverlay(result: vscode.Uri): Promise<void> {
+        const groups = vscode.window.tabGroups;
+        // TabInputTextMerge exists in the host but is absent from our minimum API typings.
+        const matches = (tab: vscode.Tab) =>
+            (tab.input as { result?: vscode.Uri } | undefined)?.result?.toString() === result.toString();
+        let placeholder: vscode.Tab | undefined;
+        try {
+            const tab = await waitForNewTab(new Set(), candidate =>
+                candidate.isActive && candidate.group.isActive && matches(candidate));
+            const source = tab.group;
+            // The tab can be reported before the native merge pane initializes its result editor.
+            // Creating another editor before then can interrupt its initial focus handoff.
+            await waitForVisibleMergeResult(result);
+            if (groups.activeTabGroup.activeTab !== tab) return;
+            // The Git merge command doesn't accept an editor group. Move the existing tab
+            // after creating the modal with the same placement used by the diff viewer.
+            const anchor = (await vscode.workspace.openTextDocument({ content: "" })).uri;
+            await vscode.commands.executeCommand("_workbench.open", anchor, [MODAL_GROUP, { pinned: true }]);
+            placeholder = await waitForNewTab(new Set(), candidate =>
+                candidate.input instanceof vscode.TabInputText && candidate.input.uri.toString() === anchor.toString());
+            const target = placeholder.group;
+            if (target === source || source.activeTab !== tab) return;
+            await waitForNewTab(new Set(), candidate => candidate === placeholder && candidate.group.isActive && candidate.isActive);
+            await focusGroup(source);
+            await waitForNewTab(new Set(), candidate => candidate === tab && candidate.group.isActive && candidate.isActive);
+            await vscode.commands.executeCommand("moveActiveEditor", {
+                to: "position", by: "group", value: target.viewColumn,
+            });
+            await waitForNewTab(new Set(), candidate => candidate.group === target && matches(candidate));
+        } catch (error) {
+            console.warn("IntelliGit: could not move the merge editor to the overlay", error);
+        } finally {
+            if (placeholder) await groups.close(placeholder, true).then(undefined, error => {
+                console.warn("IntelliGit: could not close the merge overlay placeholder", error);
+            });
+        }
+    }
+
     private async openPanelTab(original: vscode.Uri, modified: vscode.Uri, title: string,
         source: vscode.Uri, useNativeViewer: boolean): Promise<vscode.Tab | undefined> {
         await this.ready;
@@ -463,22 +526,45 @@ function waitForPanelTab(panel: vscode.WebviewPanel, previous: Set<vscode.Tab>):
     return waitForNewTab(previous, (tab) => isPanelTab(tab, panel)).then(() => {});
 }
 
+function waitForVisibleMergeResult(result: vscode.Uri): Promise<void> {
+    const resultUris = [result.toString(), result.with({ scheme: "merge-result" }).toString()];
+    const isVisible = () => vscode.window.visibleTextEditors.some(editor =>
+        resultUris.includes(editor.document.uri.toString()));
+    if (isVisible()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const listener = vscode.window.onDidChangeVisibleTextEditors(() => {
+            if (!isVisible()) return;
+            clearTimeout(timer);
+            listener.dispose();
+            resolve();
+        });
+        const timer = setTimeout(() => {
+            listener.dispose();
+            reject(new Error("Merge result editor did not become visible"));
+        }, 5000);
+    });
+}
+
 function waitForNewTab(previous: Set<vscode.Tab>, matches: (tab: vscode.Tab) => boolean): Promise<vscode.Tab> {
     const find = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs)
         .find((tab) => !previous.has(tab) && matches(tab));
     const existing = find();
     if (existing) return Promise.resolve(existing);
     return new Promise((resolve, reject) => {
-        const listener = vscode.window.tabGroups.onDidChangeTabs(() => {
+        const check = () => {
             const tab = find();
             if (!tab) return;
             clearTimeout(timer);
-            listener.dispose();
+            for (const listener of listeners) listener.dispose();
             resolve(tab);
-        });
+        };
+        const listeners = [
+            vscode.window.tabGroups.onDidChangeTabs(check),
+            vscode.window.tabGroups.onDidChangeTabGroups(check),
+        ];
         const timer = setTimeout(() => {
-            listener.dispose();
-            reject(new Error("Comparison editor did not open"));
+            for (const listener of listeners) listener.dispose();
+            reject(new Error("Expected editor tab did not become available"));
         }, 5000);
     });
 }

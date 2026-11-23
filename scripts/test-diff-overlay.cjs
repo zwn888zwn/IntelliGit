@@ -28,7 +28,7 @@ async function main() {
             engines: { vscode: "^1.110.0" }, main: "controller.js",
             contributes: {
                 commands: require("../package.json").contributes.commands.filter((command) =>
-                    ["intelligit.openOverlaySource", "intelligit.returnToComparison"].includes(command.command)),
+                    ["intelligit.openOverlaySource", "intelligit.returnToComparison", "intelligit.resolveSimpleInMergeEditor"].includes(command.command)),
                 menus: {
                     "modalEditor/editorTitle": require("../package.json").contributes.menus["modalEditor/editorTitle"],
                 },

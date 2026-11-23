@@ -51,7 +51,7 @@ import { openCommitChanges } from "./services/multiDiffService";
 import { GoImplementationHints } from "./services/GoImplementationHints";
 import { GoSwaggerDefinitionProvider } from "./services/GoSwaggerDefinitionProvider";
 import { GoRelationshipDecorations } from "./services/GoRelationshipDecorations";
-import { DiffOverlayController } from "./services/DiffOverlayController";
+import { DiffOverlayController, openMergeInOverlay } from "./services/DiffOverlayController";
 import { CopilotStatusBarController } from "./services/CopilotStatusBarController";
 import { runWithNotificationProgress } from "./utils/notifications";
 import { showPushSuccessWithRequestLink } from "./utils/pushMergeRequest";
@@ -639,12 +639,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const openBuiltInMergeEditorForFile = async (
         repository: RepositoryEntry,
         filePath: string,
+        inOverlay = false,
     ): Promise<void> => {
         const fileUri = vscode.Uri.file(
             path.join(repository.root, assertRepoRelativePath(filePath)),
         );
         try {
-            await vscode.commands.executeCommand("git.openMergeEditor", fileUri);
+            const open = async () => { await vscode.commands.executeCommand("git.openMergeEditor", fileUri); };
+            if (inOverlay) await openMergeInOverlay(fileUri, open);
+            else await open();
         } catch (error) {
             const message = getErrorMessage(error);
             vscode.window.showWarningMessage(
@@ -657,6 +660,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const openMergeConflictForFile = async (
         filePath: string,
         repository: RepositoryEntry = requireCurrentRepository(),
+        inOverlay = false,
     ): Promise<void> => {
         const safePath = assertRepoRelativePath(filePath);
         await ensureRepositoryContextActive(repository);
@@ -671,12 +675,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     await ensureRepositoryContextActive(repository);
                     await refreshService.refreshConflictUi();
                 },
-                (pathToOpen) => openBuiltInMergeEditorForFile(repository, pathToOpen),
+                (pathToOpen) => openBuiltInMergeEditorForFile(repository, pathToOpen, inOverlay),
             );
             if (opened) return;
         }
 
-        await openBuiltInMergeEditorForFile(repository, safePath);
+        await openBuiltInMergeEditorForFile(repository, safePath, inOverlay);
     };
 
     openConflictSession = async (options: MergeConflictSessionOptions = {}): Promise<void> => {
@@ -693,7 +697,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             labels,
             {
                 onOpenMergeConflict: async (filePath) => {
-                    await openMergeConflictForFile(filePath, repository);
+                    await openMergeConflictForFile(filePath, repository, true);
                 },
                 onConflictStateChanged: async (resolvedPath) => {
                     await handleConflictStateChanged(repository, resolvedPath, false, false);
