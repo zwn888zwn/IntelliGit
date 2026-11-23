@@ -1700,7 +1700,7 @@ describe("extension integration", () => {
         });
 
         expect(executorRun).toHaveBeenCalledWith(["merge", "--ff-only", "cab12345"]);
-        const merge = ["merge", "--no-ff", "-m", "Merge origin/main into main", "cab12345"];
+        const merge = ["merge", "--no-ff", "-m", "Merge branch 'origin/main' into 'main'", "cab12345"];
         const rebase = ["rebase", "--autostash", "cab12345"];
         if (scenario === "Merge") expect(executorRun).toHaveBeenCalledWith(merge);
         else expect(executorRun).not.toHaveBeenCalledWith(merge);

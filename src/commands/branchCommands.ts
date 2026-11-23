@@ -103,7 +103,7 @@ export async function updateBranchFromUpstream(
     try {
         // Merge can report conflicts only on stdout. Honor its exit code.
         await executor.runWithStderr(choice.label === "Merge"
-            ? ["merge", "--no-ff", "-m", `Merge ${upstream} into ${name}`, incoming]
+            ? ["merge", "--no-ff", "-m", `Merge branch '${upstream}' into '${name}'`, incoming]
             : ["rebase", "--autostash", incoming]);
     } catch (err) {
         const conflicts = await gitOps.getConflictFilesDetailed();
