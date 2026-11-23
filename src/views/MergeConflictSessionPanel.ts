@@ -4,12 +4,6 @@ import { GitOps } from "../git/operations";
 import { buildWebviewShellHtml } from "./webviewHtml";
 import { getErrorMessage } from "../utils/errors";
 import { runWithNotificationProgress } from "../utils/notifications";
-import { parseConflictVersions } from "../mergeEditor/conflictParser";
-import {
-    buildResultContent,
-    isTrueConflict,
-} from "../webviews/react/merge-editor/mergeState";
-import { assertRepoRelativePath } from "../utils/fileOps";
 import type { MergeConflictFile } from "../types";
 import type {
     MergeConflictSessionData,
@@ -41,12 +35,6 @@ export class MergeConflictSessionPanel {
     private targetBranch = "current branch";
     private lastFiles: MergeConflictFile[] = [];
     private readonly sessionFiles = new Map<string, MergeConflictFile>();
-    private readonly conflictCounts = new Map<
-        string,
-        { resolvedConflictCount: number; totalConflictCount: number }
-    >();
-    private readonly workingFileSnapshots = new Map<string, Uint8Array>();
-    private simpleConflictsResolved = false;
     private replayedCommit?: string;
 
     private constructor(
@@ -177,9 +165,6 @@ export class MergeConflictSessionPanel {
     private resetFiles(): void {
         this.lastFiles = [];
         this.sessionFiles.clear();
-        this.conflictCounts.clear();
-        this.workingFileSnapshots.clear();
-        this.simpleConflictsResolved = false;
     }
 
     private async handleMessage(msg: { type?: unknown; filePath?: unknown; replayedCommit?: unknown }): Promise<void> {
@@ -193,14 +178,17 @@ export class MergeConflictSessionPanel {
             case "openMerge": {
                 const filePath = this.getFilePath(msg.filePath);
                 if (!filePath) return;
+                const file = this.lastFiles.find(item => item.path === filePath);
+                if (!file) return;
+                if (file.code === "DU" || file.code === "UD") {
+                    await this.resolveDeletionConflict(file);
+                    await this.postSessionData();
+                    return;
+                }
                 await this.callbacks.onOpenMergeConflict(filePath);
                 await this.postSessionData({ selectedPath: filePath });
                 return;
             }
-
-            case "resolveAllSimple":
-                await this.resolveAllSimpleConflicts();
-                return;
 
             case "keepUpstream":
             case "keepLocalCommit":
@@ -233,7 +221,11 @@ export class MergeConflictSessionPanel {
                 return;
             }
 
-            case "close": {
+            case "close":
+                this.panel.dispose();
+                return;
+
+            case "abort": {
                 const gitOps = this.gitOps;
                 const operation = await gitOps.getConflictOperation();
                 if (!operation) {
@@ -263,9 +255,37 @@ export class MergeConflictSessionPanel {
     }
 
     private getFilePath(value: unknown): string | null {
-        if (typeof value !== "string") return null;
-        const filePath = value.trim();
-        return filePath ? filePath : null;
+        return typeof value === "string" && value.length > 0 ? value : null;
+    }
+
+    private async resolveDeletionConflict(file: MergeConflictFile): Promise<void> {
+        if (!this.repoRoot) return;
+        const gitOps = this.gitOps;
+        const replayedCommit = this.replayedCommit;
+        const uri = vscode.Uri.file(path.join(this.repoRoot, file.path));
+        const deletedBy = file.code === "DU" ? "current" : "incoming";
+        const choice = await vscode.window.showWarningMessage(
+            `The ${deletedBy} side deleted ${file.path}. Keep the working copy or delete the file?`,
+            { modal: true }, "Keep Working File", "Delete File",
+        );
+        if ((choice !== "Keep Working File" && choice !== "Delete File") || !this.isAlive() || gitOps !== this.gitOps) return;
+        if (replayedCommit && replayedCommit !== await gitOps.getReplayedCommitHash()) return;
+        const conflicts = await gitOps.getConflictFilesDetailed();
+        if (!conflicts.some(item => item.path === file.path && item.code === file.code)) return;
+        if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString())) {
+            vscode.window.showWarningMessage(`Save or discard your edits to ${file.path} before resolving it.`);
+            return;
+        }
+        // Pass a literal Git pathspec, even for names containing brackets or asterisks.
+        const pathspec = `:(literal)${file.path}`;
+        if (choice === "Keep Working File") {
+            const stat = await vscode.workspace.fs.stat(uri);
+            if (stat.type & vscode.FileType.Directory) throw new Error(`Expected a file at ${file.path}.`);
+            await gitOps.stageFile(pathspec);
+        } else {
+            await gitOps.deleteFile(pathspec);
+        }
+        await this.callbacks.onConflictStateChanged(file.path);
     }
 
     private isAlive(): boolean {
@@ -279,8 +299,8 @@ export class MergeConflictSessionPanel {
         } = {},
     ): Promise<void> {
         if (!this.isAlive()) return;
-        const rebase = await this.gitOps.isRebaseInProgress();
-        const replayedCommit = rebase ? await this.gitOps.getReplayedCommitHash() : undefined;
+        const operation = await this.gitOps.getConflictOperation();
+        const replayedCommit = operation === "rebase" ? await this.gitOps.getReplayedCommitHash() : undefined;
         const files = await this.gitOps.getConflictFilesDetailed();
         if (!this.isAlive()) return;
         if (replayedCommit !== this.replayedCommit) {
@@ -290,18 +310,6 @@ export class MergeConflictSessionPanel {
         const previousFiles = this.lastFiles;
         for (const file of files) {
             this.sessionFiles.set(file.path, file);
-            if (this.repoRoot && !this.workingFileSnapshots.has(file.path)) {
-                const safePath = assertRepoRelativePath(file.path);
-                let snapshot: Uint8Array | undefined;
-                try {
-                    snapshot = await vscode.workspace.fs.readFile(
-                        vscode.Uri.file(path.join(this.repoRoot, safePath)),
-                    );
-                } catch {
-                    snapshot = undefined;
-                }
-                if (snapshot) this.workingFileSnapshots.set(file.path, snapshot);
-            }
         }
 
         const selectedPath =
@@ -310,99 +318,20 @@ export class MergeConflictSessionPanel {
         this.lastFiles = files;
         const unresolvedPaths = new Set(files.map((file) => file.path));
         const sessionFiles: MergeConflictSessionFile[] = Array.from(this.sessionFiles.values()).map(
-            (file) => {
-                const resolved = !unresolvedPaths.has(file.path);
-                const counts = this.conflictCounts.get(file.path);
-                return {
-                    ...file,
-                    resolved,
-                    resolvedConflictCount:
-                        resolved && counts
-                            ? counts.totalConflictCount
-                            : counts?.resolvedConflictCount,
-                    totalConflictCount: counts?.totalConflictCount,
-                };
-            },
+            (file) => ({ ...file, resolved: !unresolvedPaths.has(file.path) }),
         );
 
         const data: MergeConflictSessionData = {
-            rebase,
+            operation,
             replayedCommit,
             sourceBranch: this.sourceBranch,
             targetBranch: this.targetBranch,
             files: sessionFiles,
             selectedPath,
-            simpleConflictsResolved: this.simpleConflictsResolved,
         };
 
         if (!this.isAlive()) return;
         await this.panel.webview.postMessage({ type: "setSessionData", data });
-    }
-
-    private async resolveAllSimpleConflicts(): Promise<void> {
-        if (this.simpleConflictsResolved) return;
-        const files = await this.gitOps.getConflictFilesDetailed();
-        let changed = false;
-
-        await runWithNotificationProgress("Resolving simple conflicts...", async () => {
-            for (const file of files) {
-                const versions = await this.gitOps.getConflictFileVersions(file.path);
-                const segments = parseConflictVersions(
-                    versions.base,
-                    versions.ours,
-                    versions.theirs,
-                );
-                const conflictSegments = segments.filter((segment) => segment.type === "conflict");
-                const unresolvedSegments = conflictSegments.filter(isTrueConflict);
-                this.conflictCounts.set(file.path, {
-                    resolvedConflictCount: conflictSegments.length - unresolvedSegments.length,
-                    totalConflictCount: conflictSegments.length,
-                });
-
-                if (conflictSegments.length === 0 || unresolvedSegments.length > 0) continue;
-                const safePath = assertRepoRelativePath(file.path);
-                if (!this.repoRoot) continue;
-                const fileUri = vscode.Uri.file(path.join(this.repoRoot, safePath));
-                const snapshot = this.workingFileSnapshots.get(file.path);
-                let current: Uint8Array | undefined;
-                try {
-                    current = await vscode.workspace.fs.readFile(fileUri);
-                } catch {
-                    current = undefined;
-                }
-                if (
-                    !snapshot ||
-                    !current ||
-                    !Buffer.from(current).equals(Buffer.from(snapshot))
-                ) {
-                    vscode.window.showWarningMessage(
-                        `Skipped ${file.path} because it changed after the conflict session opened.`,
-                    );
-                    continue;
-                }
-                const eol = versions.ours.includes("\r\n") ? "\r\n" : "\n";
-                const content = buildResultContent(
-                    {
-                        filePath: safePath,
-                        segments,
-                        oursLabel: this.targetBranch,
-                        theirsLabel: this.sourceBranch,
-                        eol,
-                        hasTrailingNewline: versions.ours.endsWith(eol),
-                    },
-                    {},
-                );
-                if (/^(?:<<<<<<<|=======|>>>>>>>)/m.test(Buffer.from(current).toString("utf8"))) {
-                    await vscode.workspace.fs.writeFile(fileUri, Buffer.from(content, "utf8"));
-                }
-                await this.gitOps.stageFile(safePath);
-                changed = true;
-            }
-        });
-
-        this.simpleConflictsResolved = true;
-        if (changed) await this.callbacks.onConflictStateChanged();
-        await this.postSessionData();
     }
 
     private getHtml(webview: vscode.Webview): string {

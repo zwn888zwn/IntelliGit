@@ -189,12 +189,12 @@ describe("package editor title contributions", () => {
         expect(navigationItems).toEqual([
             {
                 command: "intelligit.previousDiffFile",
-                when: "intelligit.diffNavigation.active && intelligit.diffNavigation.hasPrevious",
+                when: "!isMergeEditor && intelligit.diffNavigation.active && intelligit.diffNavigation.hasPrevious",
                 group: "navigation@6",
             },
             {
                 command: "intelligit.nextDiffFile",
-                when: "intelligit.diffNavigation.active && intelligit.diffNavigation.hasNext",
+                when: "!isMergeEditor && intelligit.diffNavigation.active && intelligit.diffNavigation.hasNext",
                 group: "navigation@7",
             },
         ]);

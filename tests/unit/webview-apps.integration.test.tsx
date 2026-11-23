@@ -1478,7 +1478,7 @@ describe("MergeConflictSessionApp integration", () => {
         await flush();
         act(() => window.dispatchEvent(new MessageEvent("message", { data: {
             type: "setSessionData", data: {
-                rebase: true, replayedCommit: "abc1234", sourceBranch: "origin/main", targetBranch: "topic",
+                operation: "rebase", replayedCommit: "abc1234", sourceBranch: "origin/main", targetBranch: "topic",
                 selectedPath: "a.go", files: [{ path: "a.go", ours: "Modified", theirs: "Modified", resolved: false }],
             },
         } })));
@@ -1509,7 +1509,6 @@ describe("MergeConflictSessionApp integration", () => {
                             sourceBranch: "feature",
                             targetBranch: "main",
                             selectedPath: "src/b.ts",
-                            simpleConflictsResolved: false,
                             files: [
                                 {
                                     path: "src/a.ts",
@@ -1535,7 +1534,7 @@ describe("MergeConflictSessionApp integration", () => {
 
         fireClick(
             Array.from(document.querySelectorAll("button")).find((button) =>
-                button.textContent?.includes("Resolve Manually"),
+                button.textContent?.includes("Resolve File"),
             ) ?? null,
         );
         expect(vscode.postMessage).toHaveBeenCalledWith({
@@ -1553,7 +1552,6 @@ describe("MergeConflictSessionApp integration", () => {
                             sourceBranch: "feature",
                             targetBranch: "main",
                             selectedPath: "src/a.ts",
-                            simpleConflictsResolved: false,
                             files: [
                                 {
                                     path: "src/a.ts",
@@ -1572,7 +1570,7 @@ describe("MergeConflictSessionApp integration", () => {
 
         fireClick(
             Array.from(document.querySelectorAll("button")).find((button) =>
-                button.textContent?.includes("Resolve Manually"),
+                button.textContent?.includes("Resolve File"),
             ) ?? null,
         );
         expect(vscode.postMessage).toHaveBeenCalledWith({
@@ -1581,7 +1579,7 @@ describe("MergeConflictSessionApp integration", () => {
         });
     });
 
-    it("shows resolved groups, conflict counts, and explicit finish controls", async () => {
+    it("shows file counts and explicit finish controls", async () => {
         vi.resetModules();
         const vscode = installVsCodeMock();
         createRootHost();
@@ -1598,8 +1596,8 @@ describe("MergeConflictSessionApp integration", () => {
                         data: {
                             sourceBranch: "feature",
                             targetBranch: "main",
+                            operation: "merge",
                             selectedPath: "src/auth.ts",
-                            simpleConflictsResolved: true,
                             files: [
                                 {
                                     path: "src/auth.ts",
@@ -1607,8 +1605,6 @@ describe("MergeConflictSessionApp integration", () => {
                                     ours: "Modified",
                                     theirs: "Modified",
                                     resolved: false,
-                                    resolvedConflictCount: 8,
-                                    totalConflictCount: 9,
                                 },
                                 {
                                     path: "go.mod",
@@ -1616,8 +1612,6 @@ describe("MergeConflictSessionApp integration", () => {
                                     ours: "Modified",
                                     theirs: "Modified",
                                     resolved: true,
-                                    resolvedConflictCount: 10,
-                                    totalConflictCount: 10,
                                 },
                             ],
                         },
@@ -1627,25 +1621,23 @@ describe("MergeConflictSessionApp integration", () => {
         });
         await flush();
 
-        expect(document.body.textContent).toContain(
-            "18 conflicts resolved. 1 conflict in 1 file still require attention",
-        );
+        expect(document.body.textContent).toContain("Unresolved 1 file");
         expect(document.body.textContent).toContain("Resolved 1 file");
         const finishButton = Array.from(document.querySelectorAll("button")).find((button) =>
-            button.textContent?.includes("Accept and Finish"),
+            button.textContent?.includes("Finish Merge"),
         ) as HTMLButtonElement;
         const simpleButton = Array.from(document.querySelectorAll("button")).find((button) =>
             button.textContent?.includes("Resolve All Simple Conflicts"),
-        ) as HTMLButtonElement;
+        );
         expect(finishButton.disabled).toBe(true);
-        expect(simpleButton.disabled).toBe(true);
+        expect(simpleButton).toBeUndefined();
 
         fireClick(
             Array.from(document.querySelectorAll("button")).find((button) =>
-                button.textContent?.includes("Close"),
+                button.textContent?.includes("Abort Merge"),
             ) ?? null,
         );
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "close" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "abort" });
     });
 });
 

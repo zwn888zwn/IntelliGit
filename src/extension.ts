@@ -1819,6 +1819,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 }
             },
         ),
+        vscode.commands.registerCommand("intelligit.resolveSimpleInMergeEditor", async () => {
+            const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+            const result = await vscode.commands.executeCommand<{ success: boolean }>(
+                "mergeEditor.acceptAllCombination",
+            );
+            if (result?.success && vscode.window.tabGroups.activeTabGroup.activeTab === tab) {
+                await vscode.commands.executeCommand("merge.goToNextUnhandledConflict");
+            }
+        }),
         vscode.commands.registerCommand("intelligit.openConflictSession", async (root?: string) => {
             const repository = typeof root === "string" ? repositoryService.listRepositories().find(entry => entry.root === root) : getCurrentRepository();
             if (!repository) {

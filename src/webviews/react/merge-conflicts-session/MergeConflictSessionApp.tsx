@@ -1,4 +1,4 @@
-import { LuGitMerge, LuGitBranch, LuArrowRight, LuFileCode2, LuCheck, LuRefreshCw, LuWandSparkles, LuChevronDown } from "react-icons/lu";
+import { LuGitMerge, LuGitBranch, LuArrowRight, LuFileCode2, LuCheck, LuRefreshCw, LuChevronDown } from "react-icons/lu";
 import "../shared/initTooltips";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,11 +25,12 @@ function fileName(filePath: string): string {
 function App() {
     const [sourceBranch, setSourceBranch] = useState("incoming branch");
     const [targetBranch, setTargetBranch] = useState("current branch");
-    const [rebase, setRebase] = useState(false);
+    const [operation, setOperation] = useState<"merge" | "rebase" | null>(null);
+    const rebase = operation === "rebase";
     const [replayedCommit, setReplayedCommit] = useState<string>();
     const [files, setFiles] = useState<MergeConflictSessionFile[]>([]);
     const [selectedPath, setSelectedPath] = useState<string | null>(null);
-    const [simpleConflictsResolved, setSimpleConflictsResolved] = useState(false);
+    const [showResolved, setShowResolved] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -37,12 +38,11 @@ function App() {
         const handler = (event: MessageEvent<InboundMessage>) => {
             if (event.data.type === "setSessionData") {
                 const next = event.data.data;
-                setRebase(Boolean(next.rebase));
+                setOperation(next.operation);
                 setReplayedCommit(next.replayedCommit);
                 setSourceBranch(next.sourceBranch);
                 setTargetBranch(next.targetBranch);
                 setFiles(next.files);
-                setSimpleConflictsResolved(next.simpleConflictsResolved);
                 setError(null);
                 setSelectedPath((prev) => {
                     if (
@@ -75,32 +75,14 @@ function App() {
         () => unresolvedFiles.find((file) => file.path === selectedPath) ?? null,
         [unresolvedFiles, selectedPath],
     );
-    const conflictSummary = useMemo(
-        () =>
-            files.reduce(
-                (summary, file) => {
-                    const total = file.totalConflictCount ?? 0;
-                    const resolved = file.resolved ? total : (file.resolvedConflictCount ?? 0);
-                    summary.resolved += resolved;
-                    summary.unresolved += Math.max(0, total - resolved);
-                    return summary;
-                },
-                { resolved: 0, unresolved: 0 },
-            ),
-        [files],
-    );
 
     const openMerge = useCallback((filePath: string) => {
         getVsCodeApi().postMessage({ type: "openMerge", filePath });
     }, []);
 
-    const resolveAllSimple = useCallback(() => {
-        getVsCodeApi().postMessage({ type: "resolveAllSimple" });
-    }, []);
-
     const close = useCallback(() => {
-        getVsCodeApi().postMessage({ type: "close" });
-    }, []);
+        getVsCodeApi().postMessage({ type: operation ? "abort" : "close" });
+    }, [operation]);
 
     const acceptAndFinish = useCallback(() => {
         getVsCodeApi().postMessage({ type: "acceptAndFinish" });
@@ -111,7 +93,6 @@ function App() {
 
     const renderRow = (file: MergeConflictSessionFile) => {
         const selected = selectedPath === file.path;
-        const showCount = simpleConflictsResolved && file.totalConflictCount !== undefined;
         return (
             <tr
                 key={file.path}
@@ -135,11 +116,6 @@ function App() {
                         {file.resolved ? <LuCheck size={15} /> : <LuFileCode2 size={15} />}
                     </span>
                     <span className="file-name">{fileName(file.path)}</span>
-                    {showCount ? (
-                        <span className={file.resolved ? "count resolved" : "count"}>
-                            {file.resolvedConflictCount}/{file.totalConflictCount}
-                        </span>
-                    ) : null}
                     <span className="file-path">{directoryName(file.path)}</span>
                 </td>
                 <td>{file.ours}</td>
@@ -150,29 +126,8 @@ function App() {
 
     return (
         <div className="session-root">
-            <div className="session-header"><LuGitMerge size={20} aria-hidden="true" />{rebase ? "Rebase conflicts" : "Merge conflicts"}</div>
-            {!rebase && <div className="session-subtitle">
-                <span title={sourceBranch}><LuGitBranch size={14} aria-hidden="true" />{sourceBranch}</span>
-                <LuArrowRight size={16} aria-label="into" />
-                <span title={targetBranch}><LuGitBranch size={14} aria-hidden="true" />{targetBranch}</span>
-            </div>}
-
-            <div className="session-toolbar">
-                <button
-                    className="simple-btn"
-                    disabled={simpleConflictsResolved || unresolvedFiles.length === 0}
-                    onClick={resolveAllSimple}
-                >
-                    <LuWandSparkles size={15} aria-hidden="true" />Resolve All Simple Conflicts
-                </button>
-                {simpleConflictsResolved ? (
-                    <div className="resolution-summary">
-                        {conflictSummary.resolved} conflicts resolved. {conflictSummary.unresolved}{" "}
-                        conflict{conflictSummary.unresolved === 1 ? "" : "s"} in{" "}
-                        {unresolvedFiles.length} file
-                        {unresolvedFiles.length === 1 ? "" : "s"} still require attention
-                    </div>
-                ) : null}
+            <div className="session-header">
+                <LuGitMerge size={20} aria-hidden="true" />{rebase ? "Rebase conflicts" : "Merge conflicts"}
                 <button
                     className="view-btn"
                     aria-label="Refresh"
@@ -182,6 +137,11 @@ function App() {
                     <LuRefreshCw size={16} aria-hidden="true" />
                 </button>
             </div>
+            {!rebase && <div className="session-subtitle">
+                <span title={sourceBranch}><LuGitBranch size={14} aria-hidden="true" />{sourceBranch}</span>
+                <LuArrowRight size={16} aria-label="into" />
+                <span title={targetBranch}><LuGitBranch size={14} aria-hidden="true" />{targetBranch}</span>
+            </div>}
 
             <div className="table-wrap">
                 {error ? <div className="error">{error}</div> : null}
@@ -204,12 +164,15 @@ function App() {
                         {resolvedFiles.length > 0 ? (
                             <tr className="group-row resolved-group">
                                 <td colSpan={3}>
-                                    <LuCheck size={13} aria-hidden="true" /> Resolved {resolvedFiles.length} file
-                                    {resolvedFiles.length === 1 ? "" : "s"}
+                                    <button className="resolved-toggle" aria-expanded={showResolved}
+                                        onClick={() => setShowResolved(!showResolved)}>
+                                        <LuChevronDown size={13} aria-hidden="true" /> Resolved {resolvedFiles.length} file
+                                        {resolvedFiles.length === 1 ? "" : "s"}
+                                    </button>
                                 </td>
                             </tr>
                         ) : null}
-                        {resolvedFiles.map(renderRow)}
+                        {showResolved && resolvedFiles.map(renderRow)}
                     </tbody>
                 </table>
             </div>
@@ -217,26 +180,26 @@ function App() {
             <div className="session-footer">
                 <span />
                 <div className="footer-actions">
-                    {rebase && selectedFile && !selectedFile.resolved && <>
+                    {rebase && selectedFile && selectedFile.code !== "DU" && selectedFile.code !== "UD" && <>
                         <button className="action-btn" onClick={() => getVsCodeApi().postMessage({ type: "keepUpstream", filePath: selectedFile.path, replayedCommit })}>Keep upstream version</button>
                         <button className="action-btn" onClick={() => getVsCodeApi().postMessage({ type: "keepLocalCommit", filePath: selectedFile.path, replayedCommit })}>Keep local commit version</button>
                     </>}
                     <button className="close-btn" onClick={close}>
-                        Close
+                        {operation ? (rebase ? "Abort Rebase" : "Abort Merge") : "Close"}
                     </button>
-                    <button
-                        className="action-btn"
+                    {operation && <button
+                        className={unresolvedFiles.length ? "action-btn" : "action-btn primary"}
                         disabled={unresolvedFiles.length > 0}
                         onClick={acceptAndFinish}
                     >
-                        Accept and Finish
-                    </button>
+                        {rebase ? "Continue Rebase" : "Finish Merge"}
+                    </button>}
                     <button
-                        className="action-btn primary"
+                        className={selectedFile ? "action-btn primary" : "action-btn"}
                         disabled={!selectedFile}
                         onClick={() => selectedFile && openMerge(selectedFile.path)}
                     >
-                        Resolve Manually
+                        Resolve File
                     </button>
                 </div>
             </div>

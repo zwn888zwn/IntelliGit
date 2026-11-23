@@ -311,6 +311,7 @@ const gitOpsState = {
     getConflictFilesDetailed: vi.fn(async () => []),
     acceptConflictSide: vi.fn(async () => undefined),
     getConflictFileVersions: vi.fn(async () => ({ base: "", ours: "", theirs: "" })),
+    deleteFile: vi.fn(async () => undefined),
     stageFile: vi.fn(async () => undefined),
     commit: vi.fn(async () => "committed"),
     commitAndPush: vi.fn(async () => "committed and pushed"),
@@ -540,7 +541,7 @@ vi.mock("vscode", () => ({
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
     ProgressLocation: { Notification: 15 },
-    FileType: { File: 1 },
+    FileType: { File: 1, Directory: 2 },
     FileChangeType: { Changed: 1, Created: 2, Deleted: 3 },
     FileSystemError: {
         FileNotFound: (uri: unknown) => new Error(`File not found: ${String(uri)}`),
@@ -740,6 +741,7 @@ vi.mock("vscode", () => ({
             return { dispose: vi.fn() };
         }),
         onDidChangeConfiguration: vi.fn(() => ({ dispose: vi.fn() })),
+        textDocuments: [],
         fs: { readFile, writeFile, stat: fsStat },
         createFileSystemWatcher: vi.fn((pattern) => {
             const watcher = {
@@ -818,6 +820,7 @@ vi.mock("../../src/git/operations", async (importOriginal) => {
             getConflictFilesDetailed = gitOpsState.getConflictFilesDetailed;
             acceptConflictSide = gitOpsState.acceptConflictSide;
             getConflictFileVersions = gitOpsState.getConflictFileVersions;
+            deleteFile = gitOpsState.deleteFile;
             stageFile = gitOpsState.stageFile;
             commit = gitOpsState.commit;
             commitAndPush = gitOpsState.commitAndPush;
@@ -926,6 +929,7 @@ vi.mock("../../src/services/RepositoryContextService", () => ({
         getConflictFilesDetailed: gitOpsState.getConflictFilesDetailed,
         acceptConflictSide: gitOpsState.acceptConflictSide,
         getConflictFileVersions: gitOpsState.getConflictFileVersions,
+        deleteFile: gitOpsState.deleteFile,
         stageFile: gitOpsState.stageFile,
         commit: gitOpsState.commit,
         commitAndPush: gitOpsState.commitAndPush,
@@ -2544,7 +2548,7 @@ describe("extension integration", () => {
         expect(createWebviewPanelMock).toHaveBeenCalledTimes(2);
 
         expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-            type: "setSessionData", data: expect.objectContaining({ rebase: true, replayedCommit: "abcd123" }),
+            type: "setSessionData", data: expect.objectContaining({ operation: "rebase", replayedCommit: "abcd123" }),
         }));
         await latestWebviewPanel?.emitMessage({ type: "acceptAndFinish" });
         expect(gitOpsState.continueRebase).toHaveBeenCalled();
@@ -2726,64 +2730,7 @@ describe("extension integration", () => {
         (latestWebviewPanel as { dispose?: () => void } | undefined)?.dispose?.();
     });
 
-    it("resolves and stages session files that need no manual conflict choice", async () => {
-        const { activate } = await import("../../src/extension");
-        const context = {
-            extensionUri: { fsPath: "/ext", path: "/ext" },
-            subscriptions: [],
-        } as unknown as MockExtensionContext;
-        await activate(context);
-        (latestWebviewPanel as { dispose?: () => void } | undefined)?.dispose?.();
-
-        const file = {
-            path: "src/simple.ts",
-            code: "UU",
-            ours: "Modified",
-            theirs: "Modified",
-        } as const;
-        gitOpsState.getConflictFilesDetailed
-            .mockResolvedValueOnce([file])
-            .mockResolvedValueOnce([file])
-            .mockResolvedValueOnce([file])
-            .mockResolvedValue([]);
-        gitOpsState.getConflictFileVersions.mockResolvedValue({
-            base: "base\n",
-            ours: "base\nlocal\n",
-            theirs: "base\n",
-        });
-        readFile.mockResolvedValue(
-            Buffer.from("<<<<<<< ours\nbase\n=======\nbase\n>>>>>>> theirs\n"),
-        );
-
-        await registeredCommands.get("intelligit.openConflictSession")?.();
-        expect(latestWebviewPanel).toBeDefined();
-        expect(gitOpsState.getConflictFilesDetailed).toHaveBeenCalled();
-        await latestWebviewPanel?.emitMessage({ type: "resolveAllSimple" });
-
-        expect(gitOpsState.getConflictFileVersions).toHaveBeenCalledWith("src/simple.ts");
-        expect(writeFile).toHaveBeenCalledWith(
-            expect.objectContaining({ fsPath: "/repo-a/src/simple.ts" }),
-            Buffer.from("base\nlocal\n"),
-        );
-        expect(gitOpsState.stageFile).toHaveBeenCalledWith("src/simple.ts");
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenLastCalledWith({
-            type: "setSessionData",
-            data: expect.objectContaining({
-                simpleConflictsResolved: true,
-                files: [
-                    expect.objectContaining({
-                        path: "src/simple.ts",
-                        resolved: true,
-                        resolvedConflictCount: 1,
-                        totalConflictCount: 1,
-                    }),
-                ],
-            }),
-        });
-        (latestWebviewPanel as { dispose?: () => void } | undefined)?.dispose?.();
-    });
-
-    it("hands remaining conflicts to the native editor after resolving simple files", async () => {
+    it("opens a conflicted file in the native editor without changing the index or file", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
@@ -2798,16 +2745,8 @@ describe("extension integration", () => {
             theirs: "Modified",
         } as const;
         gitOpsState.getConflictFilesDetailed.mockResolvedValue([file]);
-        gitOpsState.getConflictFileVersions.mockResolvedValue({
-            base: "start\nbase-only\nmiddle\nbase-conflict\nend\n",
-            ours: "start\nours-only\nmiddle\nours-conflict\nend\n",
-            theirs: "start\nbase-only\nmiddle\ntheirs-conflict\nend\n",
-        });
-        readFile.mockResolvedValue(Buffer.from("conflict markers\n"));
-
         await registeredCommands.get("intelligit.openConflictSession")?.();
         const sessionPanel = latestWebviewPanel;
-        await latestWebviewPanel?.emitMessage({ type: "resolveAllSimple" });
         await latestWebviewPanel?.emitMessage({ type: "openMerge", filePath: file.path });
         await latestWebviewPanel?.emitMessage({ type: "ready" });
 
@@ -2818,6 +2757,27 @@ describe("extension integration", () => {
         expect(gitOpsState.stageFile).not.toHaveBeenCalled();
         (latestWebviewPanel as { dispose?: () => void } | undefined)?.dispose?.();
         (sessionPanel as { dispose?: () => void } | undefined)?.dispose?.();
+    });
+
+    it.each([
+        ["DU", "Keep Working File"],
+        ["UD", "Delete File"],
+        ["DU", undefined],
+    ] as const)("asks before resolving %s with %s", async (code, choice) => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        const filePath = "src/test[1].ts";
+        gitOpsState.getConflictFilesDetailed.mockResolvedValue([{
+            path: filePath, code, ours: code === "DU" ? "Deleted" : "Modified",
+            theirs: code === "UD" ? "Deleted" : "Modified",
+        }]);
+        await registeredCommands.get("intelligit.openConflictSession")?.();
+        showWarningMessage.mockResolvedValueOnce(choice);
+        await latestWebviewPanel?.emitMessage({ type: "openMerge", filePath });
+        expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining(filePath),
+            { modal: true }, "Keep Working File", "Delete File");
+        expect(gitOpsState.stageFile.mock.calls).toEqual(choice === "Keep Working File" ? [[":(literal)" + filePath]] : []);
+        expect(gitOpsState.deleteFile.mock.calls).toEqual(choice === "Delete File" ? [[":(literal)" + filePath]] : []);
     });
 
     it.each(["merge", "rebase"])("aborts an active %s from the conflict session", async operation => {
@@ -2840,7 +2800,7 @@ describe("extension integration", () => {
         ]);
 
         await registeredCommands.get("intelligit.openConflictSession")?.();
-        await latestWebviewPanel?.emitMessage({ type: "close" });
+        await latestWebviewPanel?.emitMessage({ type: "abort" });
 
         expect(showWarningMessage).toHaveBeenCalledWith(
             `Abort ${operation}?`,

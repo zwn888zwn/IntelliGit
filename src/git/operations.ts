@@ -1243,7 +1243,7 @@ export class GitOps {
             const oursCode = entry.charAt(0);
             const theirsCode = entry.charAt(1);
             const code = `${oursCode}${theirsCode}`;
-            const path = normalizeGitOutputPath(entry.slice(3));
+            const path = entry.slice(3); // porcelain -z already returns the literal path
             if (!path) continue;
 
             const isRenameOrCopy =

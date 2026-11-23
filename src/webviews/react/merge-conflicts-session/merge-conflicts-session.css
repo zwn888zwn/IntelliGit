@@ -19,13 +19,6 @@
     color: var(--vscode-descriptionForeground);
 }
 
-.session-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.simple-btn,
 .view-btn,
 .action-btn,
 .close-btn {
@@ -38,22 +31,15 @@
     cursor: pointer;
 }
 
-.simple-btn:hover,
 .view-btn:hover,
 .action-btn:hover,
 .close-btn:hover {
     background: var(--vscode-button-secondaryHoverBackground);
 }
 
-.simple-btn:disabled,
 .action-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
-}
-
-.resolution-summary {
-    color: var(--vscode-descriptionForeground);
-    font-size: 13px;
 }
 
 .view-btn {
@@ -64,6 +50,9 @@
     background: transparent;
     font-size: 16px;
 }
+
+.resolved-toggle { background: none; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+.resolved-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 
 .table-wrap {
     display: flex;
@@ -187,18 +176,6 @@
     text-overflow: ellipsis;
 }
 
-.count {
-    padding: 1px 6px;
-    border-radius: 10px;
-    color: var(--vscode-descriptionForeground);
-    background: color-mix(in srgb, var(--vscode-badge-background) 55%, transparent);
-}
-
-.count.resolved {
-    color: var(--vscode-badge-foreground);
-    background: var(--vscode-badge-background);
-}
-
 .session-footer {
     display: flex;
     align-items: center;
@@ -235,7 +212,5 @@
 .session-root .session-footer { padding-top: 4px; }
 @media(max-width:600px) {
     .session-root { padding: 10px; gap: 8px; }
-    .session-toolbar { flex-wrap: wrap; }
-    .resolution-summary { flex-basis: 100%; order: 2; font-size: 12px; }
     .footer-actions { flex-wrap: wrap; justify-content: flex-end; }
 }

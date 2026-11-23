@@ -2,18 +2,15 @@ import type { MergeConflictFile } from "../../../types";
 
 export interface MergeConflictSessionFile extends MergeConflictFile {
     resolved: boolean;
-    resolvedConflictCount?: number;
-    totalConflictCount?: number;
 }
 
 export interface MergeConflictSessionData {
-    rebase?: boolean;
+    operation: "merge" | "rebase" | null;
     replayedCommit?: string;
     sourceBranch: string;
     targetBranch: string;
     files: MergeConflictSessionFile[];
     selectedPath?: string | null;
-    simpleConflictsResolved: boolean;
 }
 
 export type OutboundMessage =
@@ -23,8 +20,8 @@ export type OutboundMessage =
     | { type: "keepUpstream" | "keepLocalCommit"; filePath: string; replayedCommit?: string }
     | { type: "acceptYours"; filePath: string }
     | { type: "acceptTheirs"; filePath: string }
-    | { type: "resolveAllSimple" }
     | { type: "acceptAndFinish" }
+    | { type: "abort" }
     | { type: "close" };
 
 export type InboundMessage =

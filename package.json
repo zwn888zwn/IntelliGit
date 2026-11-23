@@ -428,6 +428,14 @@
                 "icon": "$(refresh)"
             },
             {
+                "command": "intelligit.resolveSimpleInMergeEditor",
+                "title": "Resolve All Simple Conflicts in This File",
+                "shortTitle": "Resolve All Simple Conflicts",
+                "category": "IntelliGit",
+                "enablement": "isMergeEditor",
+                "icon": "$(wand)"
+            },
+            {
                 "command": "intelligit.openConflictSession",
                 "title": "Open Conflict Session",
                 "category": "IntelliGit",
@@ -568,6 +576,11 @@
             ],
             "editor/title": [
                 {
+                    "command": "intelligit.resolveSimpleInMergeEditor",
+                    "when": "isMergeEditor",
+                    "group": "navigation@1"
+                },
+                {
                     "command": "intelligit.previewJson",
                     "when": "resourceScheme == file && resourceExtname == .json",
                     "group": "navigation@12"
@@ -579,12 +592,12 @@
                 },
                 {
                     "command": "intelligit.previousDiffFile",
-                    "when": "intelligit.diffNavigation.active && intelligit.diffNavigation.hasPrevious",
+                    "when": "!isMergeEditor && intelligit.diffNavigation.active && intelligit.diffNavigation.hasPrevious",
                     "group": "navigation@6"
                 },
                 {
                     "command": "intelligit.nextDiffFile",
-                    "when": "intelligit.diffNavigation.active && intelligit.diffNavigation.hasNext",
+                    "when": "!isMergeEditor && intelligit.diffNavigation.active && intelligit.diffNavigation.hasNext",
                     "group": "navigation@7"
                 },
                 {
