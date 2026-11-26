@@ -113,6 +113,7 @@ export type CommitGraphOutbound =
     | { type: "filterText"; text: string }
     | { type: "loadMore" }
     | { type: "filterBranch"; branch: string | null }
+    | { type: "chooseProjectFilter" }
     | { type: "chooseBranchFilter" }
     | {
           type: "branchAction";
@@ -161,6 +162,7 @@ export type CommitGraphInbound =
           folderIconsByName?: ThemeFolderIconMap;
           iconFonts?: ThemeIconFont[];
       }
+    | { type: "setHistoryProjects"; roots: string[] | null }
     | { type: "setRepositories"; repositories: RepositoryContextInfo[] }
     | { type: "setRepositoryBranches"; branchesByRoot: Record<string, Branch[]> }
     | { type: "setRepositoryTags"; tagsByRoot: Record<string, GitTag[]> }

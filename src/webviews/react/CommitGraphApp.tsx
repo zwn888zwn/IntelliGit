@@ -126,6 +126,7 @@ function App(): React.ReactElement {
     const [repositoryBranches, setRepositoryBranches] = useState<Record<string, Branch[]>>({});
     const [repositoryTags, setRepositoryTags] = useState<Record<string, GitTag[]>>({});
     const [repositoryWorktrees, setRepositoryWorktrees] = useState<Record<string, GitWorktree[]>>({});
+    const [historyRoots, setHistoryRoots] = useState<string[] | null>(null);
     const [repositories, setRepositories] = useState<RepositoryContextInfo[]>([]);
     const [repository, setRepository] = useState<RepositoryContextInfo | null>(null);
     const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -325,6 +326,9 @@ function App(): React.ReactElement {
                     break;
                 case "setRepositoryContext":
                     setRepository(data.repository);
+                    break;
+                case "setHistoryProjects":
+                    setHistoryRoots(data.roots);
                     break;
                 case "setRepositories":
                     setRepositories(data.repositories);
@@ -648,6 +652,8 @@ function App(): React.ReactElement {
                             hasMore={hasMore}
                             unpushedHashes={unpushedHashes}
                             selectedBranch={filteredBranch}
+                            historyRoots={historyRoots}
+                            onChooseProjectFilter={() => vscode.postMessage({ type: "chooseProjectFilter" })}
                             onChooseBranchFilter={() => vscode.postMessage({ type: "chooseBranchFilter" })}
                             onClearBranchFilter={() => handleSelectBranch(null)}
                             repoRailExpanded={repoRailExpanded}

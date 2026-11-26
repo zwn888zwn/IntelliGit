@@ -1,3 +1,5 @@
+import { readBranchTracking } from "../git/branchTracking";
+import type { GitExecutor } from "../git/executor";
 import * as fs from "fs/promises";
 import * as path from "path";
 import {
@@ -187,6 +189,37 @@ export async function resolveAndValidateWorktreeTarget(
         if (isNodeError(error) && error.code === "ENOENT") return targetPath;
         throw error;
     }
+}
+
+/** Fast-forward the configured local master before using it as a worktree base. */
+export async function syncWorktreeMaster(executor: GitExecutor, worktrees: GitWorktree[]): Promise<string> {
+    const { upstream } = await readBranchTracking(executor, "master");
+    if (!upstream) throw new Error("Local master has no configured upstream.");
+    const mergeRefs = (await executor.run(["config", "--get-all", "branch.master.merge"])).trim();
+    const remoteRef = `refs/heads/${upstream.remoteBranch}`;
+    if (mergeRefs !== remoteRef) throw new Error("Local master must track exactly one upstream branch.");
+    await executor.run(["fetch", "--no-tags", "--", upstream.remote, remoteRef]);
+    const tip = (await executor.run(["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
+    if ((await executor.run(["rev-parse", "--verify", "master@{upstream}^{commit}"])).trim() !== tip) {
+        throw new Error("The configured upstream does not match the fetched commit.");
+    }
+    const master = "refs/heads/master";
+    const local = (await executor.run(["rev-parse", "--verify", master])).trim();
+    if (local !== tip) {
+        await executor.run(["merge-base", "--is-ancestor", local, tip]);
+        const checkout = worktrees.find(tree => tree.branch === "master" && !tree.bare);
+        if (checkout) {
+            const head = (await executor.run(["-C", checkout.path, "symbolic-ref", "HEAD"])).trim();
+            if (head !== master) throw new Error("The checked-out master worktree changed.");
+            await executor.run(["-C", checkout.path, "merge", "--ff-only", "--no-autostash", tip]);
+        } else {
+            await executor.run(["fetch", "--no-tags", ".", `${tip}:${master}`]);
+        }
+    }
+    if ((await executor.run(["rev-parse", "--verify", master])).trim() !== tip) {
+        throw new Error("Local master does not match the fetched upstream commit.");
+    }
+    return tip;
 }
 
 export function buildWorktreeAddArgs({

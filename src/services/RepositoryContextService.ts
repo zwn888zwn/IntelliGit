@@ -42,25 +42,28 @@ export class RepositoryContextService {
 
     readonly onDidChangeCurrentRepository = this._onDidChangeCurrentRepository.event;
 
-    constructor(private readonly workspaceRoot: vscode.Uri) {}
+    private refreshVersion = 0;
+
+    constructor(private readonly getWorkspaceRoots: () => string[]) {}
 
     async initialize(): Promise<void> {
         await this.refreshRepositories();
     }
 
     async refreshRepositories(): Promise<RepositoryEntry | null> {
-        const previousRoot = this.currentRepositoryRoot;
-        const discoveredRoots = await discoverGitRepositories(this.workspaceRoot.fsPath);
+        const version = ++this.refreshVersion;
+        const workspaceRoots = this.getWorkspaceRoots();
+        const discoveredRoots = await discoverGitRepositories(workspaceRoots);
 
         const nextRepositories = new Map<string, RepositoryEntry>();
         for (const root of discoveredRoots) {
-            const existing = this.repositories.find((entry) => entry.root === root);
+            const info = buildRepositoryContextInfo(workspaceRoots[0], root);
+            const existing = this.repositories.find((entry) => entry.root === root && entry.info.repoId === info.repoId);
             if (existing) {
                 nextRepositories.set(root, existing);
                 continue;
             }
 
-            const info = buildRepositoryContextInfo(this.workspaceRoot.fsPath, root);
             const executor = new GitExecutor(root);
             const gitOps = new GitOps(executor, undefined, {
                 repoId: info.repoId,
@@ -77,6 +80,8 @@ export class RepositoryContextService {
             });
         }
 
+        if (version !== this.refreshVersion) return this.getCurrentRepository();
+        const previousRoot = this.currentRepositoryRoot;
         this.repositories = Array.from(nextRepositories.values()).sort((a, b) =>
             a.root.localeCompare(b.root),
         );
@@ -178,9 +183,10 @@ export function createRepositoryScopedExecutor(service: RepositoryContextService
     });
 }
 
-async function discoverGitRepositories(root: string): Promise<string[]> {
+async function discoverGitRepositories(workspaceRoots: string[]): Promise<string[]> {
     const results: string[] = [];
-    const pending = [root];
+    const roots = new Set(workspaceRoots.map(root => path.resolve(root)));
+    const pending = [...roots];
     // Limit filesystem concurrency while still discovering nested repositories.
     while (pending.length > 0) {
         const batch = pending.splice(0, 32);
@@ -203,7 +209,8 @@ async function discoverGitRepositories(root: string): Promise<string[]> {
         for (const entry of entries) {
             if (!entry.isDirectory()) continue;
             if (IGNORED_DIRECTORY_NAMES.has(entry.name)) continue;
-            pending.push(path.join(dir, entry.name));
+            const child = path.join(dir, entry.name);
+            if (!roots.has(child)) pending.push(child);
         }
     }
 }

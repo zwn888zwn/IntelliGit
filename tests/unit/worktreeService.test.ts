@@ -1,9 +1,12 @@
+import { execFileSync } from "child_process";
+import { GitExecutor } from "../../src/git/executor";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { describe, expect, it } from "vitest";
 import type { Branch } from "../../src/types";
 import {
+    syncWorktreeMaster,
     buildWorktreeAddArgs,
     buildWorktreeRemoveArgs,
     copyWorktreeLocalFiles,
@@ -32,6 +35,37 @@ function branch(overrides: Partial<Branch> = {}): Branch {
 }
 
 describe("worktreeService", () => {
+    it("fast-forwards checked-out and unchecked-out master, and refuses local divergence", async () => {
+        const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-master-"));
+        const upstream = path.join(tmp, "upstream");
+        const repo = path.join(tmp, "repo");
+        const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Test",
+            "-c", "user.email=test@example.test", ...args,
+        ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+        try {
+            git(tmp, "init", "-b", "master", upstream);
+            git(upstream, "commit", "--allow-empty", "-m", "base");
+            git(tmp, "clone", upstream, repo);
+            const executor = new GitExecutor(repo);
+            const worktrees = () => parseWorktreeListPorcelain(git(repo, "worktree", "list", "--porcelain"));
+            for (const checkedOut of [true, false]) {
+                if (!checkedOut) git(repo, "switch", "-c", "other");
+                git(upstream, "commit", "--allow-empty", "-m", "advance upstream");
+                const tip = git(upstream, "rev-parse", "HEAD");
+                expect(await syncWorktreeMaster(executor, worktrees())).toBe(tip);
+                expect(git(repo, "rev-parse", "master")).toBe(tip);
+            }
+            git(repo, "switch", "master");
+            git(repo, "commit", "--allow-empty", "-m", "local commit");
+            const local = git(repo, "rev-parse", "master");
+            await expect(syncWorktreeMaster(executor, worktrees())).rejects.toThrow();
+            expect(git(repo, "rev-parse", "master")).toBe(local);
+        } finally {
+            await fs.rm(tmp, { recursive: true, force: true });
+        }
+    });
+
     it("builds IDEA-style default location and project names", () => {
         expect(getDefaultWorktreeLocation("/Users/me/project/IntelliGit")).toBe(
             "/Users/me/project",

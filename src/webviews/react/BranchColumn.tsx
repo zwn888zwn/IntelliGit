@@ -549,7 +549,7 @@ export function BranchColumn({
                 <div style={{ flex: 1 }} />
                 <BranchToolButton
                     label="Worktrees"
-                    onClick={() => onBranchPopupAction("worktrees", repository?.root)}
+                    onClick={() => onBranchPopupAction("worktrees", hasMultipleRepositories ? undefined : repository?.root)}
                     icon={<LuFolderGit2 size={16} />}
                 />
             </div>

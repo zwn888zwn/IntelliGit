@@ -66,6 +66,7 @@ import {
     isValidBranchName,
 } from "./services/gitHelpers";
 import {
+    syncWorktreeMaster,
     buildWorktreeAddArgs,
     buildWorktreeRemoveArgs,
     copyWorktreeLocalFiles,
@@ -146,7 +147,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             ? vscode.workspace.workspaceFile.fsPath
             : null;
 
-    const repositoryService = new RepositoryContextService(workspaceFolder.uri);
+    const repositoryService = new RepositoryContextService(
+        () => vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [],
+    );
     await repositoryService.initialize();
     const symbolInsights = new SymbolInsightsProvider(
         (uri) => repositoryService.getRepositoryForUri(uri),
@@ -178,6 +181,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         gitOps,
         () => repositoryService.listRepositories(),
         (root) => repositoryService.listRepositories().find((entry) => entry.root === root) ?? null,
+        context.storageUri,
     );
     const commitInfo = new CommitInfoViewProvider(context.extensionUri);
     const branchStatusBar = new BranchStatusBarController();
@@ -798,10 +802,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 await openAllWorktreesDialog();
                 return;
             }
-            const targetRepository =
-                (root
-                    ? repositoryService.listRepositories().find((entry) => entry.root === root)
-                    : null) ?? getCurrentRepository();
+            const targetRepository = root
+                ? repositoryService.listRepositories().find(entry => entry.root === root) ?? null
+                : getCurrentRepository();
+            if (root && !targetRepository) {
+                vscode.window.showWarningMessage("The selected repository is no longer open.");
+                return;
+            }
             if (targetRepository && targetRepository.root !== getCurrentRepository()?.root) {
                 repositoryService.switchRepository(targetRepository.root);
                 await applyCurrentRepositoryContext({ resetGraph: true });
@@ -897,6 +904,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }),
     );
 
+    if (vscode.lm?.registerTool) {
+        type WorktreeInput = { repoRoot: string; fromBranch: string; newBranch?: string };
+        context.subscriptions.push(vscode.lm.registerTool<WorktreeInput>("intelligit_create_worktree", {
+            prepareInvocation({ input }) {
+                return {
+                    invocationMessage: "Creating IntelliGit worktree",
+                    confirmationMessages: {
+                        title: "Create worktree and open a new window?",
+                        message: `Repository: ${input.repoRoot}\nBase: ${input.fromBranch}\nBranch: ${input.newBranch ?? input.fromBranch}\nCopy local configuration and open the new worktree.`,
+                    },
+                };
+            },
+            async invoke({ input }, token) {
+                if (!vscode.workspace.isTrusted) throw new Error("Workspace trust is required to create a worktree.");
+                if (token.isCancellationRequested) throw new vscode.CancellationError();
+                const result = await createWorktree({
+                    repoRoot: input.repoRoot,
+                    branchName: input.fromBranch,
+                    createBranch: input.newBranch !== undefined,
+                    newBranchName: input.newBranch,
+                    location: getDefaultWorktreeLocation(input.repoRoot),
+                    projectName: getDefaultWorktreeProjectName(input.repoRoot, input.newBranch ?? input.fromBranch),
+                });
+                return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(JSON.stringify(result))]);
+            },
+        }));
+    }
     context.subscriptions.push(commitGraph.onCreateWorktree(handleCreateWorktreeRequest));
     context.subscriptions.push(commitGraph.onOpenWorktree(handleOpenWorktreeRequest));
     context.subscriptions.push(commitGraph.onDeleteWorktree(handleDeleteWorktreeRequest));
@@ -1200,90 +1234,115 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     async function handleCreateWorktreeRequest(payload: CreateWorktreePayload): Promise<void> {
         try {
-            const repository = repositoryService
-                .listRepositories()
-                .find((entry) => entry.root === payload.repoRoot);
-            if (!repository) {
-                throw new Error("Repository was not found for the requested worktree.");
-            }
-
-            const branches = await getBranchesForRepository(repository);
-            const branch = branches.find((item) => item.name === payload.branchName);
-            if (!branch) {
-                throw new Error(`Branch '${payload.branchName}' was not found.`);
-            }
-
-            const newBranchName = payload.createBranch ? payload.newBranchName?.trim() ?? "" : undefined;
-            if (payload.createBranch && (!newBranchName || !isValidBranchName(newBranchName))) {
-                throw new Error(`Invalid branch name '${newBranchName}'.`);
-            }
-
-            const targetPath = await resolveAndValidateWorktreeTarget(
-                payload.location,
-                payload.projectName,
-            );
-            const worktrees = parseWorktreeListPorcelain(
-                await repository.executor.run(["worktree", "list", "--porcelain"]),
-            );
-            if (!payload.createBranch && isLocalBranchCheckedOut(branch, worktrees)) {
-                throw new Error(
-                    `Local branch '${branch.name}' is already checked out. Enable New branch to create a worktree.`,
-                );
-            }
-
-            const remoteTarget = resolveRemoteBranchTarget(branch);
-            await runWithNotificationProgress(`Creating worktree ${payload.projectName.trim()}...`, async () => {
-                if (remoteTarget) {
-                    await repository.executor.run([
-                        "fetch",
-                        remoteTarget.remote,
-                        remoteTarget.remoteBranch,
-                        "--recurse-submodules=no",
-                        "--progress",
-                        "--prune",
-                    ]);
-                }
-                await repository.executor.run(
-                    buildWorktreeAddArgs({
-                        targetPath,
-                        fromBranch: branch.name,
-                        newBranchName,
-                    }),
-                );
-            });
-
-            try {
-                await copyWorktreeLocalFiles(repository.root, targetPath);
-            } catch (error) {
-                vscode.window.showWarningMessage(
-                    `Worktree created, but failed to copy .envrc or .vscode: ${getErrorMessage(error)}`,
-                );
-            }
-
-            let createdWorkspacePath: string | null = null;
-            if (workspaceFilePath) {
-                try {
-                    createdWorkspacePath = await copyWorktreeWorkspaceFile(
-                        workspaceFilePath,
-                        repository.root,
-                        targetPath,
-                    );
-                } catch (error) {
-                    vscode.window.showWarningMessage(
-                        `Worktree created, but failed to copy the workspace file: ${getErrorMessage(error)}`,
-                    );
-                }
-            }
-
-            commitGraph.setWorktreeCreateResult({ success: true, path: targetPath });
-            await refreshRepositoryWorktrees(repository);
-            vscode.window.showInformationMessage(`Created worktree at ${targetPath}.`);
-            await openWorktreePath(targetPath, createdWorkspacePath);
+            const result = await createWorktree(payload);
+            for (const warning of result.warnings) vscode.window.showWarningMessage(warning);
+            commitGraph.setWorktreeCreateResult({ success: true, path: result.path });
+            vscode.window.showInformationMessage(`Created worktree at ${result.path}.`);
         } catch (error) {
             const message = getErrorMessage(error);
             commitGraph.setWorktreeCreateResult({ success: false, message });
             vscode.window.showErrorMessage(`Failed to create worktree: ${message}`);
         }
+    }
+
+    async function createWorktree(payload: CreateWorktreePayload) {
+        const repository = repositoryService
+            .listRepositories()
+            .find((entry) => entry.root === payload.repoRoot);
+        if (!repository) {
+            throw new Error("Repository was not found for the requested worktree.");
+        }
+
+        const branches = await repository.gitOps.getBranches();
+        const branch = branches.find((item) => item.name === payload.branchName);
+        if (!branch) {
+            throw new Error(`Branch '${payload.branchName}' was not found.`);
+        }
+
+        const newBranchName = payload.createBranch ? payload.newBranchName?.trim() ?? "" : undefined;
+        if (payload.createBranch && (!newBranchName || !isValidBranchName(newBranchName))) {
+            throw new Error(`Invalid branch name '${newBranchName}'.`);
+        }
+
+        const targetPath = await resolveAndValidateWorktreeTarget(
+            payload.location,
+            payload.projectName,
+        );
+        // Deletion also removes this companion file; never adopt a pre-existing one.
+        const companion = getWorktreeWorkspacePath(targetPath);
+        try {
+            await fs.lstat(companion);
+            throw new Error(`Workspace file already exists: ${companion}`);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        const worktrees = parseWorktreeListPorcelain(
+            await repository.executor.run(["worktree", "list", "--porcelain"]),
+        );
+        if (!payload.createBranch && isLocalBranchCheckedOut(branch, worktrees)) {
+            throw new Error(
+                `Local branch '${branch.name}' is already checked out. Enable New branch to create a worktree.`,
+            );
+        }
+
+        const warnings: string[] = [];
+        const remoteTarget = resolveRemoteBranchTarget(branch);
+        await runWithNotificationProgress(`Creating worktree ${payload.projectName.trim()}...`, async () => {
+            if (remoteTarget) {
+                await repository.executor.run([
+                    "fetch",
+                    remoteTarget.remote,
+                    remoteTarget.remoteBranch,
+                    "--recurse-submodules=no",
+                    "--progress",
+                    "--prune",
+                ]);
+            }
+            const base = branch.name === "master" && !branch.isRemote
+                ? await syncWorktreeMaster(repository.executor, worktrees) : branch.name;
+            await repository.executor.run(
+                buildWorktreeAddArgs({
+                    targetPath,
+                    fromBranch: newBranchName ? base : branch.name,
+                    newBranchName,
+                }),
+            );
+        });
+
+        try {
+            await copyWorktreeLocalFiles(repository.root, targetPath);
+        } catch (error) {
+            warnings.push(
+                `Worktree created, but failed to copy .envrc or .vscode: ${getErrorMessage(error)}`,
+            );
+        }
+
+        let createdWorkspacePath: string | null = null;
+        if (workspaceFilePath) {
+            try {
+                createdWorkspacePath = await copyWorktreeWorkspaceFile(
+                    workspaceFilePath,
+                    repository.root,
+                    targetPath,
+                );
+            } catch (error) {
+                warnings.push(
+                    `Worktree created, but failed to copy the workspace file: ${getErrorMessage(error)}`,
+                );
+            }
+        }
+
+        try {
+            await refreshRepositoryWorktrees(repository);
+        } catch (error) {
+            warnings.push(`Worktree created, but could not refresh the list: ${getErrorMessage(error)}`);
+        }
+        try {
+            await openWorktreePath(targetPath, createdWorkspacePath);
+        } catch (error) {
+            warnings.push(`Worktree created, but could not open the window: ${getErrorMessage(error)}`);
+        }
+        return { path: targetPath, workspacePath: createdWorkspacePath, warnings };
     }
 
     const checkoutBranchInAllRepositories = async (branchName: string): Promise<void> => {

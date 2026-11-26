@@ -3,6 +3,9 @@
 // and posts selected commit hashes back to the extension host.
 
 import * as vscode from "vscode";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import { GitOps } from "../git/operations";
 import type {
     Branch,
@@ -41,6 +44,8 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     public static readonly viewType = "intelligit.commitGraph";
 
     private view?: vscode.WebviewView;
+    private readonly historyFilterFile?: string;
+    private historyRoots: string[] | null = null;
     private currentBranch: string | null = null;
     private filterText = "";
     private offset = 0;
@@ -132,8 +137,22 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         private readonly gitOps: GitOps,
         private readonly listRepositories: () => RepositoryEntry[] = () => [],
         private readonly getRepositoryByRoot: (root: string) => RepositoryEntry | null = () => null,
+        storageUri?: vscode.Uri,
     ) {
         this.iconTheme = new IconThemeService(this.extensionUri);
+        if (storageUri) {
+            this.historyFilterFile = path.join(storageUri.fsPath, "history-filter.json");
+            try {
+                const { roots } = JSON.parse(fs.readFileSync(this.historyFilterFile, "utf8"));
+                if (roots === null || (Array.isArray(roots) && roots.every(root => typeof root === "string"))) {
+                    this.historyRoots = roots;
+                }
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                    console.warn("IntelliGit could not read the history project filter.", error);
+                }
+            }
+        }
     }
 
     resolveWebviewView(
@@ -251,6 +270,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                         break;
                     case "filterBranch":
                         await this.filterByBranch(msg.branch);
+                        break;
+                    case "chooseProjectFilter":
+                        await this.chooseProjectFilter();
                         break;
                     case "chooseBranchFilter":
                         await this.chooseBranchFilter();
@@ -434,13 +456,13 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    async filterByBranch(branch: string | null): Promise<void> {
+    async filterByBranch(branch: string | null, clearText = true): Promise<void> {
         this.pendingRevealHash = null;
         this.currentBranch = branch;
-        this.filterText = "";
+        if (clearText) this.filterText = "";
         this._onBranchFilterChanged.fire(branch);
         this.postToWebview({ type: "setSelectedBranch", branch });
-        this.postToWebview({ type: "setFilterText", text: "" });
+        this.postToWebview({ type: "setFilterText", text: this.filterText });
         await this.loadInitial();
     }
 
@@ -490,6 +512,41 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         ];
     }
 
+    private getHistoryRepositories(): RepositoryEntry[] {
+        const selected = this.historyRoots;
+        const repositories = this.getRepositories();
+        return selected ? repositories.filter(entry => selected.includes(entry.root)) : repositories;
+    }
+
+    private async chooseProjectFilter(): Promise<void> {
+        const items = this.getRepositories().map(({ info, root }) => ({
+            label: info.name,
+            description: root,
+            root,
+            picked: this.currentBranch ? this.repository?.root === root : this.historyRoots?.includes(root) ?? true,
+        }));
+        const selected = await vscode.window.showQuickPick(items, {
+            canPickMany: true,
+            title: "Filter commit history by project",
+            placeHolder: "Select projects to show together",
+        });
+        if (!selected) return;
+        const roots = selected.length === items.length ? null : selected.map(item => item.root);
+        if (this.historyFilterFile) {
+            const temp = this.historyFilterFile + "." + randomUUID() + ".tmp";
+            try {
+                fs.mkdirSync(path.dirname(this.historyFilterFile), { recursive: true });
+                fs.writeFileSync(temp, JSON.stringify({ roots }, null, 2) + "\n", "utf8");
+                fs.renameSync(temp, this.historyFilterFile);
+            } finally {
+                fs.rmSync(temp, { force: true });
+            }
+        }
+        this.historyRoots = roots;
+        this.postToWebview({ type: "setHistoryProjects", roots: this.historyRoots });
+        await this.filterByBranch(null, false);
+    }
+
     private async chooseBranchFilter(): Promise<void> {
         const repositoryRoot = this.repository?.root;
         const items: Array<vscode.QuickPickItem & { branch: string | null }> = [
@@ -501,7 +558,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
             })),
         ];
         const selected = await vscode.window.showQuickPick(items, {
-            title: "Filter commits by branch",
+            title: this.getRepositories().length > 1 ? `Filter commits by branch · ${this.repository?.name}` : "Filter commits by branch",
             placeHolder: "Search branches, or choose All branches",
         });
         if (!selected || this.repository?.root !== repositoryRoot) return;
@@ -593,6 +650,12 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                 worktreesByRoot[entry.root] = await this.getWorktrees(entry);
             }),
         );
+        if (this.historyRoots) {
+            const remaining = this.historyRoots.filter(root => repositories.some(entry => entry.root === root));
+            this.historyRoots = repositories.length < 2 || (this.historyRoots.length > 0 && remaining.length === 0)
+                ? null : remaining;
+        }
+        this.postToWebview({ type: "setHistoryProjects", roots: this.historyRoots });
         this.branchSnapshotsByRoot = branchesByRoot;
         this.worktreeSnapshotsByRoot = worktreesByRoot;
         this.branchFolderIconsByName = await this.iconTheme.getFolderIconsByBranches(this.branches);
@@ -825,7 +888,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         }
 
         const pages = await Promise.all(
-            this.getRepositories().map(async (entry) =>
+            this.getHistoryRepositories().map(async (entry) =>
                 entry.gitOps.getLog(limit + 1, undefined, this.filterText || undefined, 0, this.showAllLogRefs),
             ),
         );
@@ -878,7 +941,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         }
 
         const pages = await Promise.all(
-            this.getRepositories().map(async (entry) =>
+            this.getHistoryRepositories().map(async (entry) =>
                 entry.gitOps.getLog(
                     this.PAGE_SIZE + skip,
                     undefined,
@@ -900,7 +963,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
             return this.gitOps.getUnpushedCommitHashes();
         }
         const hashes = await Promise.all(
-            this.getRepositories().map((entry) => entry.gitOps.getUnpushedCommitHashes()),
+            this.getHistoryRepositories().map((entry) => entry.gitOps.getUnpushedCommitHashes()),
         );
         return Array.from(new Set(hashes.flat()));
     }
@@ -923,7 +986,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         }
 
         const pages = await Promise.all(
-            this.getRepositories().map((entry) =>
+            this.getHistoryRepositories().map((entry) =>
                 entry.gitOps.findCommitsByHashPrefix(hashPrefix, limit + 1, undefined, this.showAllLogRefs),
             ),
         );

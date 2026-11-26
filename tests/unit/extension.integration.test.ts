@@ -7,7 +7,8 @@ import type * as vscode from "vscode";
 vi.mock("../../src/services/CopilotStatusBarController", () => ({
     CopilotStatusBarController: class { dispose = vi.fn(); },
 }));
-vi.mock("../../src/services/DiffOverlayController", () => ({
+vi.mock("../../src/services/DiffOverlayController", async (importOriginal) => ({
+    ...await importOriginal<typeof import("../../src/services/DiffOverlayController")>(),
     DiffOverlayController: class { dispose = vi.fn(); },
     showComparisonInOverlay: vi.fn(async () => undefined),
     openMergeInOverlay: vi.fn(async (_uri, open: () => Promise<void>) => open()),
@@ -522,7 +523,11 @@ vi.mock("fs", () => ({
     readFileSync: (...args: unknown[]) => fsReadFileSync(...args),
 }));
 
+const registerLmTool = vi.fn(() => ({ dispose: vi.fn() }));
 vi.mock("vscode", () => ({
+    lm: { registerTool: registerLmTool },
+    LanguageModelToolResult: class { constructor(public content: unknown[]) {} },
+    LanguageModelTextPart: class { constructor(public value: string) {} },
     RelativePattern: class {
         constructor(public baseUri: { fsPath: string }, public pattern: string) {}
     },
@@ -729,6 +734,7 @@ vi.mock("vscode", () => ({
         withProgress,
     },
     workspace: {
+        isTrusted: true,
         getConfiguration: vi.fn(() => ({ get: (key: string, fallback: unknown) => key === "goRelationships.enabled" ? false : fallback })),
         updateWorkspaceFolders,
         get workspaceFile() {
@@ -2189,6 +2195,22 @@ describe("extension integration", () => {
             }),
         );
         expect(latestCommitGraphProvider!.setWorktreeLocationSelected).toHaveBeenCalledWith("/tmp");
+    });
+
+    it("routes the Copilot creation tool to the named repository and opens the result", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as never);
+        const [, tool] = registerLmTool.mock.calls.at(-1)! as unknown as [string, {
+            invoke(options: { input: object }, token: object): Promise<{ content: { value: string }[] }>;
+        }];
+        const token = { isCancellationRequested: false };
+        await expect(tool.invoke({ input: { repoRoot: "/closed", fromBranch: "main" } }, token)).rejects.toThrow("Repository was not found");
+        const input = { repoRoot: "/repo-a", fromBranch: "main", newBranch: "codex/demo" };
+        const result = await tool.invoke({ input }, token);
+        const target = "/repo-a-codex-demo";
+        expect(executorRun).toHaveBeenCalledWith(["worktree", "add", "-b", "codex/demo", target, "main"]);
+        expect(JSON.parse(result.content[0].value)).toMatchObject({ path: target, workspacePath: null });
+        expect(executeCommandFallback).toHaveBeenCalledWith("vscode.openFolder", expect.objectContaining({ fsPath: target }), true);
     });
 
     it("creates a new-branch worktree and opens it in a new VS Code window", async () => {

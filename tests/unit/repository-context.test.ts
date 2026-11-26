@@ -32,6 +32,50 @@ describe("RepositoryContextService path matching", () => {
         expect(isPathInsideRepository("/workspace/repo-a/src/index.ts", "/workspace/repo")).toBe(false);
     });
 
+    it("discovers sibling workspace roots and follows folder changes on refresh", async () => {
+        const server = "/bundle/scanmath";
+        const client = "/bundle/scanmathclient";
+        const rpc = "/bundle/scanmathRpcClient";
+        let folders = [server, client, rpc];
+        vi.mocked(fs.readdir).mockImplementation(async dir => {
+            const entries = [{ name: ".git", isDirectory: () => true }];
+            if (String(dir) === client) entries.push({ name: "nested", isDirectory: () => true });
+            return entries as never;
+        });
+
+        const service = new RepositoryContextService(() => folders);
+        await service.initialize();
+        expect(new Set(service.listRepositories().map(repo => repo.root))).toEqual(
+            new Set([server, client, client + "/nested", rpc]),
+        );
+        expect(new Set(service.listRepositories().map(repo => repo.info.repoId)).size).toBe(4);
+        service.switchRepository(client);
+        vi.mocked(fs.readdir).mockClear();
+        folders = [client, client + "/nested"];
+        await service.refreshRepositories();
+        expect(service.listRepositories().map(repo => repo.root)).toEqual(folders);
+        expect(service.getCurrentRepository()?.root).toBe(client);
+        expect(vi.mocked(fs.readdir).mock.calls.map(([dir]) => dir)).toHaveLength(2);
+    });
+
+    it("maps Go files in an overlapping GOPATH src folder to the project repository", async () => {
+        const project = "/workspace/Socratic";
+        const src = project + "/src";
+        const folders = new Map([
+            [project, [".git", "src"]],
+            [src, ["mathPublic"]],
+            [src + "/mathPublic", []],
+        ]);
+        vi.mocked(fs.readdir).mockClear().mockImplementation(async dir =>
+            (folders.get(String(dir)) ?? []).map(name => ({ name, isDirectory: () => true })) as never,
+        );
+        const service = new RepositoryContextService(() => [project, src]);
+        await service.initialize();
+        expect(service.listRepositories().map(repo => repo.root)).toEqual([project]);
+        expect(service.getRepositoryForUri({ scheme: "file", fsPath: src + "/mathPublic/const.go" } as never)?.root).toBe(project);
+        expect(vi.mocked(fs.readdir).mock.calls.filter(([dir]) => dir === src)).toHaveLength(1);
+    });
+
     it("bounds concurrent discovery while preserving nested repositories and worktrees", async () => {
         const directory = (name: string) => ({ name, isDirectory: () => true });
         const file = (name: string) => ({ name, isDirectory: () => false });
@@ -65,7 +109,7 @@ describe("RepositoryContextService path matching", () => {
             return entries as never;
         });
 
-        const service = new RepositoryContextService({ fsPath: "/workspace" } as never);
+        const service = new RepositoryContextService(() => ["/workspace"]);
         await service.initialize();
 
         expect(service.listRepositories().map((entry) => entry.root)).toEqual(

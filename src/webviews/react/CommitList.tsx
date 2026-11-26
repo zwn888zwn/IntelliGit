@@ -62,6 +62,8 @@ interface Props {
     hasMore: boolean;
     unpushedHashes: Set<string>;
     selectedBranch: string | null;
+    historyRoots?: string[] | null;
+    onChooseProjectFilter?: () => void;
     onChooseBranchFilter?: () => void;
     onClearBranchFilter?: () => void;
     repoRailExpanded: boolean;
@@ -87,6 +89,8 @@ export function CommitList({
     hasMore,
     unpushedHashes,
     selectedBranch,
+    historyRoots = null,
+    onChooseProjectFilter,
     onChooseBranchFilter,
     onClearBranchFilter,
     repoRailExpanded,
@@ -144,6 +148,10 @@ export function CommitList({
     const graphBudget = viewportWidth > 0 ? Math.max(24, viewportWidth - (repositories.length > 1 ? (railExpanded ? 168 : 10) : 0) - metadataWidth - 8) : MAX_GRAPH_WIDTH;
     const graphWidth = Math.min(graph.recommendedWidth, MAX_GRAPH_WIDTH, graphBudget);
     const hasRepositoryRail = repositories.length > 1;
+    const shownRoots = selectedBranch && repository ? [repository.root] : historyRoots;
+    const projectLabel = shownRoots === null ? "All projects" : shownRoots.length === 1
+        ? repositories.find(repo => repo.root === shownRoots[0])?.name ?? "1 project"
+        : `${shownRoots.length} projects`;
     const repoRailWidth = hasRepositoryRail ? (railExpanded ? 168 : 10) : 0;
     const graphTextFloor = Math.min(
         graphWidth,
@@ -451,7 +459,18 @@ export function CommitList({
                 .intelligit-pipeline-running { animation: intelligit-pipeline-spin 1s linear infinite; }
                 @media (prefers-reduced-motion: reduce) { .intelligit-pipeline-running { animation: none; } }`}</style>
             <div style={FILTER_BAR_STYLE}>
-                {showRepositoryScope && (
+                {hasRepositoryRail && onChooseProjectFilter ? (
+                    <button type="button" aria-label="Filter commit history by project"
+                        title={`Filter commit history by project: ${projectLabel}`} onClick={onChooseProjectFilter}
+                        style={{ ...BRANCH_SCOPE_STYLE, display: "inline-flex", alignItems: "center", gap: 6,
+                            maxWidth: 240, minWidth: 38, height: 24, padding: "2px 8px", borderRadius: 5,
+                            border: "1px solid var(--vscode-dropdown-border, var(--vscode-panel-border))",
+                            background: "transparent", color: "var(--vscode-dropdown-foreground)", cursor: "pointer" }}>
+                        <LuFolderGit2 size={14} style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{projectLabel}</span>
+                        <LuChevronDown size={12} style={{ flexShrink: 0 }} />
+                    </button>
+                ) : showRepositoryScope && (
                     <span
                         style={{ ...BRANCH_SCOPE_STYLE, maxWidth: hasRepositoryRail ? 240 : 160, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--vscode-foreground)" }}
                         title={

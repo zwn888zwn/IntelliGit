@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const multiDiffMocks = vi.hoisted(() => ({
@@ -1085,6 +1088,42 @@ describe("view providers integration", () => {
         provider.dispose();
     });
 
+    it.each([["/a"], ["/b", "/c"], ["/a", "/b", "/c"], []].map(roots => ({ roots })))(
+        "restores the confirmed project selection $roots in the same workspace only",
+        async ({ roots }) => {
+            const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
+            const temp = mkdtempSync(join(tmpdir(), "intelligit-history-"));
+            const entries = ["/a", "/b", "/c"].map(root => ({
+                info: { root, name: root.slice(1) }, root, gitOps: { ...makeGitOpsMock(), getBranches: async () => [] },
+            }));
+            async function open(workspace: string) {
+                const provider = new CommitGraphViewProvider({ fsPath: "/ext" } as never, entries[0].gitOps as never,
+                    () => entries as never, undefined, { fsPath: join(temp, workspace) } as never);
+                provider.setRepositoryContext(entries[0].info as never);
+                const view = createWebviewView();
+                provider.resolveWebviewView(view.view as never, {} as never, {} as never);
+                await view.send({ type: "ready" });
+                return { provider, view };
+            }
+            try {
+                const first = await open("first");
+                showQuickPick.mockResolvedValueOnce(entries.filter(entry => roots.includes(entry.root)));
+                await first.view.send({ type: "chooseProjectFilter" });
+                first.provider.dispose();
+                postMessageSpy.mockClear();
+                const reopened = await open("first");
+                expect(postMessageSpy).toHaveBeenCalledWith({ type: "setHistoryProjects", roots: roots.length === 3 ? null : roots });
+                reopened.provider.dispose();
+                postMessageSpy.mockClear();
+                const other = await open("other");
+                expect(postMessageSpy).toHaveBeenCalledWith({ type: "setHistoryProjects", roots: null });
+                other.provider.dispose();
+            } finally {
+                rmSync(temp, { recursive: true, force: true });
+            }
+        },
+    );
+
     it("CommitGraphViewProvider deduplicates shared history before pagination, refresh, and hash search", async () => {
         const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
         const gitOps = makeGitOpsMock();
@@ -1165,6 +1204,22 @@ describe("view providers integration", () => {
         await webview.send({ type: "loadMore" });
         expect(lastCommitMessage().commits.map((commit) => commit.hash)).toEqual(expectedHashes.slice(502));
         expect(lastCommitMessage().hasMore).toBe(false);
+
+        // Select only the second project while the first is still the active repository.
+        showQuickPick.mockResolvedValueOnce([entries[1]]);
+        gitOps.findCommitsByHashPrefix.mockClear();
+        await webview.send({ type: "chooseProjectFilter" });
+        expect(lastCommitMessage().commits[0].repoRoot).toBe("/other");
+        expect(gitOps.findCommitsByHashPrefix).not.toHaveBeenCalled();
+        gitOps.getLog.mockClear();
+        await webview.send({ type: "filterText", text: "" });
+        await webview.send({ type: "loadMore" });
+        await provider.refresh();
+        expect(lastCommitMessage().commits.map(commit => commit.hash)).toEqual(otherHistory.map(commit => commit.hash));
+        expect(gitOps.getLog).not.toHaveBeenCalled();
+        showQuickPick.mockResolvedValueOnce(entries);
+        await webview.send({ type: "chooseProjectFilter" });
+        expect(lastCommitMessage().commits.map(commit => commit.hash)).toEqual(expectedHashes.slice(0, 500));
         provider.dispose();
     });
 

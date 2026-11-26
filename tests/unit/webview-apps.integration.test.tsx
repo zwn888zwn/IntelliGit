@@ -716,9 +716,27 @@ describe("CommitGraphApp integration", () => {
         await flush();
     });
 
+    it("opens the history project picker and displays the selected scope", async () => {
+        vi.resetModules();
+        const vscode = installVsCodeMock();
+        createRootHost();
+        await import("../../src/webviews/react/CommitGraphApp");
+        await flush();
+        const repositories = ["server", "client", "rpc"].map(name => ({ root: "/" + name, name, repoId: name, color: "#888" }));
+        act(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "setRepositories", repositories } })));
+        const button = document.querySelector<HTMLButtonElement>('button[aria-label="Filter commit history by project"]');
+        expect(button?.textContent).toBe("All projects");
+        fireClick(button);
+        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "chooseProjectFilter" });
+        for (const [roots, label] of [[["/server", "/rpc"], "2 projects"], [["/client"], "client"], [null, "All projects"]] as const) {
+            act(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "setHistoryProjects", roots } })));
+            expect(button?.textContent).toBe(label);
+        }
+    });
+
     it("renders all repository worktrees and keeps row actions repository-scoped", async () => {
         vi.resetModules();
-        installVsCodeMock();
+        const vscode = installVsCodeMock();
         const rootHost = createRootHost();
         void rootHost;
 
@@ -756,6 +774,11 @@ describe("CommitGraphApp integration", () => {
                     },
                 }),
             );
+        });
+        await flush();
+        fireClick(document.querySelector('button[aria-label="Worktrees"]'));
+        expect(vscode.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "branchPopupAction", action: "worktrees", root: undefined }));
+        act(() => {
             window.dispatchEvent(
                 new MessageEvent("message", {
                     data: { type: "openWorktreesDialog" },

@@ -45,6 +45,39 @@
     ],
     "main": "./dist/extension.js",
     "contributes": {
+        "languageModelTools": [
+            {
+                "name": "intelligit_create_worktree",
+                "toolReferenceName": "createWorktree",
+                "displayName": "Create IntelliGit Worktree",
+                "canBeReferencedInPrompt": true,
+                "when": "isWorkspaceTrusted && workspaceFolderCount > 0",
+                "userDescription": "Create a Git worktree, copy local project settings, and open it in a new window.",
+                "modelDescription": "Use when asked to create a worktree for an open repository. Copies .envrc and .vscode and adapts the current saved workspace (including GOPATH). Opens the result in a new VS Code window. Specify the repository root and starting branch. Supply newBranch to create a new branch. Returns paths and any setup warnings.",
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "repoRoot",
+                        "fromBranch"
+                    ],
+                    "properties": {
+                        "repoRoot": {
+                            "type": "string",
+                            "description": "Absolute path of the target Git repository in the current workspace."
+                        },
+                        "fromBranch": {
+                            "type": "string",
+                            "description": "Exact local or remote branch to start from."
+                        },
+                        "newBranch": {
+                            "type": "string",
+                            "description": "Optional new local branch name. Omit to use an existing available branch."
+                        }
+                    }
+                }
+            }
+        ],
         "icons": {
             "intelligit-implementing": {
                 "description": "JetBrains-style implementing navigation",
