@@ -72,6 +72,10 @@ export async function runSftp(args: string[], commands: string[], signal?: Abort
 }
 export const sftpArgs = (config: string, host: string) => ["-b", "-", ...configArgs(config), ...batchOptions, "--", host];
 
+export function deleteFiles(args: string[], paths: string[], signal: AbortSignal) {
+    return runSftp(args, paths.map(file => "rm " + batchPath(file)), signal);
+}
+
 export async function download(args: string[], remote: string, local: string, signal: AbortSignal) {
     const tmp = await fs.mkdtemp(path.join(path.dirname(local), ".intelligit-"));
     try {
@@ -82,15 +86,42 @@ export async function download(args: string[], remote: string, local: string, si
     } finally { await fs.rm(tmp, { recursive: true, force: true }); }
 }
 
-export async function upload(args: string[], local: string, remote: string, replace: boolean, signal: AbortSignal) {
-    const tmp = batchPath(path.posix.join(path.posix.dirname(remote), ".intelligit-" + randomUUID()));
+// ls -ld reports the entry itself, including symlinks; never inherit a link target's mode.
+export function parseFileMode(listing: string) {
+    const bits = /^-([r-][w-][x-][r-][w-][x-][r-][w-][x-])[@.]?[ \t]/.exec(listing)?.[1];
+    if (!bits) throw new Error("无法安全保留目标文件权限，已停止覆盖。");
+    return parseInt(bits.replace(/-/g, "0").replace(/[rwx]/g, "1"), 2);
+}
+
+export async function readRemoteMode(config: string, host: string, remote: string, signal: AbortSignal) {
+    const command = "LC_ALL=C ls -ld " + shellLiteral(remote);
+    const { stdout } = await exec(openSsh("ssh"), [...configArgs(config), ...batchOptions, "-T", "--", host,
+        `sh -c ${shellLiteral(command)}`], {signal, cwd: os.homedir(), encoding: "utf8"});
+    return parseFileMode(stdout);
+}
+
+export async function upload(args: string[], local: string, remote: string, mode: number | undefined, signal: AbortSignal) {
+    const replace = mode !== undefined;
+    const staging = path.posix.join(path.posix.dirname(remote), ".intelligit-" + randomUUID());
+    const tmp = batchPath(replace ? path.posix.join(staging, "upload") : staging);
     const dest = batchPath(remote);
     const put = `put ${batchPath(localPath(local))} ${tmp}`;
-    // Hard-link publication fails atomically if another uploader created the file.
-    const publish = replace ? [`rename ${tmp} ${dest}`] : [`ln ${tmp} ${dest}`, `rm ${tmp}`];
-    try { await runSftp(args, [put, ...publish], signal); }
+    let commands: string[];
+    if (replace) {
+        const dir = batchPath(staging);
+        commands = [
+            `mkdir ${dir}`, `chmod 700 ${dir}`, put, `chmod ${mode.toString(8)} ${tmp}`,
+            `rename ${tmp} ${dest}`, `rmdir ${dir}`,
+        ];
+    } else {
+        // Hard-link publication fails atomically if another uploader created the file.
+        commands = [put, `ln ${tmp} ${dest}`, `rm ${tmp}`];
+    }
+    try { await runSftp(args, commands, signal); }
     catch (error) {
-        await runSftp(args, ["-rm " + tmp], AbortSignal.timeout(12000)).catch(() => undefined);
+        const cleanup = ["-rm " + tmp];
+        if (replace) cleanup.push("-rmdir " + batchPath(staging));
+        await runSftp(args, cleanup, AbortSignal.timeout(12000)).catch(() => undefined);
         throw error;
     }
 }

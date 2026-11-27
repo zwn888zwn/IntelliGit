@@ -2,12 +2,15 @@ import * as vscode from "vscode";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
+import { registerCopilotSsh } from "../services/ssh/copilotSsh";
 import { syncConfig, validateHosts, type SshHost } from "../services/ssh/hosts";
 import {
     configArgs,
+    deleteFiles,
     download,
     listDirectory,
     openSsh,
+    readRemoteMode,
     sftpArgs,
     upload,
 } from "../services/ssh/transport";
@@ -47,6 +50,8 @@ export function registerSsh(context: vscode.ExtensionContext) {
     const hostChanges = changed(),
         fileChanges = changed();
     const sessions = new Map<vscode.Terminal, Session>();
+    const connecting = new Map<string, Promise<vscode.Terminal>>();
+    let latestSelection = 0;
     const credentials = new HostCredentials(context.secrets);
     const editors = new Map<string, vscode.WebviewPanel>();
     const terminalFor = (host: SshHost) =>
@@ -64,10 +69,30 @@ export function registerSsh(context: vscode.ExtensionContext) {
     let hadHostSetting = config().inspect("hosts")?.globalValue !== undefined;
     const sync = () =>
         serialize(async () => {
-            const configured = config().inspect("hosts")?.globalValue !== undefined;
-            if (configured || hadHostSetting) await syncConfig(configPath(), hosts());
-            hadHostSetting = configured;
+            const original = config().inspect<SshHost[]>("hosts")?.globalValue;
+            if (original !== undefined || hadHostSetting) {
+                const file = configPath();
+                const resolved = await syncConfig(file, hosts());
+                const renamed = resolved.filter((h, i) => h.name !== original?.[i]?.name);
+                if (
+                    renamed.length &&
+                    JSON.stringify(config().inspect("hosts")?.globalValue) ===
+                        JSON.stringify(original)
+                ) {
+                    try {
+                        await config().update("hosts", resolved, vscode.ConfigurationTarget.Global);
+                    } catch (error) {
+                        await syncConfig(file, hosts());
+                        throw error;
+                    }
+                    void vscode.window.showInformationMessage(
+                        "重名 SSH 主机已保存为 " + renamed.map((h) => h.name).join("、"),
+                    );
+                }
+            }
+            hadHostSetting = original !== undefined;
         });
+    registerCopilotSsh(context, hosts, configPath, sync, credentials);
     const hostTree = vscode.window.createTreeView<HostNode>("intelligit.sshHosts", {
         treeDataProvider: {
             onDidChangeTreeData: hostChanges.event,
@@ -113,6 +138,7 @@ export function registerSsh(context: vscode.ExtensionContext) {
     });
 
     const fileTree = vscode.window.createTreeView<FileNode>("intelligit.sshFiles", {
+        canSelectMany: true,
         dragAndDropController: {
             dragMimeTypes: [],
             dropMimeTypes: ["text/uri-list"],
@@ -208,52 +234,70 @@ export function registerSsh(context: vscode.ExtensionContext) {
         if (!current) throw new Error("请选择一个已保存的主机。");
         return current;
     }
-    async function connect(node: SshHost, split = false) {
+    function createTerminal(session: Session, parent?: vscode.Terminal) {
+        const host = requireHost(session.host);
+        const options = {
+            name: host.name,
+            iconPath: new vscode.ThemeIcon("remote"),
+            location: parent ? { parentTerminal: parent } : vscode.TerminalLocation.Panel,
+        };
+        const terminal = session.password
+            ? vscode.window.createTerminal({ ...options, pty: session.password.terminal() })
+            : vscode.window.createTerminal({
+                  ...options,
+                  shellPath: openSsh("ssh"),
+                  shellArgs: [...configArgs(configPath()), "--", host.name],
+                  cwd: os.homedir(),
+              });
+        sessions.set(terminal, session);
+        hostChanges.fire();
+        return terminal;
+    }
+    async function openSession(host: SshHost, parent?: vscode.Terminal) {
+        // Only config reads/writes share the global queue. User prompts and network I/O do not.
         await sync();
-        await serialize(async () => {
-            const host = requireHost(node);
-            let terminal = terminalFor(host);
-            if (!terminal || split) {
-                const parent = terminal ?? vscode.window.activeTerminal;
-                const options = {
-                    name: host.name,
-                    iconPath: new vscode.ThemeIcon("remote"),
-                    location:
-                        split && parent
-                            ? { parentTerminal: parent }
-                            : vscode.TerminalLocation.Panel,
-                };
-                const existing = terminal && sessions.get(terminal);
-                const session: Session = existing ?? { host, lifetime: new AbortController() };
-                try {
-                    if (host.auth === "password" && !session.password) {
-                        const password = await credentials.read(host);
-                        requireHost(host);
-                        const { PasswordSession } = await import("../services/ssh/passwordSession");
-                        session.password = new PasswordSession();
-                        await session.password.connect(host, password, context.globalState);
-                        await credentials.rememberLogin(host, password);
-                    }
-                    terminal = session.password
-                        ? vscode.window.createTerminal({
-                              ...options,
-                              pty: session.password.terminal(),
-                          })
-                        : vscode.window.createTerminal({
-                              ...options,
-                              shellPath: openSsh("ssh"),
-                              shellArgs: [...configArgs(configPath()), "--", host.name],
-                              cwd: os.homedir(),
-                          });
-                    sessions.set(terminal, session);
-                } catch (error) {
-                    if (!existing) session.password?.dispose();
-                    throw error;
-                }
+        requireHost(host);
+        const session: Session = { host, lifetime: new AbortController() };
+        try {
+            if (host.auth === "password") {
+                const password = await credentials.read(host);
+                requireHost(host);
+                const { PasswordSession } = await import("../services/ssh/passwordSession");
+                session.password = new PasswordSession();
+                await session.password.connect(host, password, context.globalState);
+                requireHost(host);
+                await credentials.rememberLogin(host, password);
             }
+            return createTerminal(session, parent);
+        } catch (error) {
+            session.password?.dispose();
+            throw error;
+        }
+    }
+    async function connect(node: SshHost, split = false) {
+        const host = requireHost(node);
+        const selection = ++latestSelection;
+        let terminal = terminalFor(host);
+        if (!terminal) {
+            const key = JSON.stringify([host.name, host.target, host.auth]);
+            let pending = connecting.get(key);
+            if (!pending) {
+                pending = openSession(
+                    host,
+                    split ? vscode.window.activeTerminal : undefined,
+                ).finally(() => connecting.delete(key));
+                connecting.set(key, pending);
+                split = false; // The first terminal already opens in the requested location.
+            }
+            terminal = await pending;
+        }
+        const session = sessions.get(terminal);
+        if (!session) return;
+        if (split) terminal = createTerminal(session, terminal);
+        if (selection === latestSelection) {
             select(host);
             terminal.show();
-        });
+        }
     }
     function forgetTerminal(terminal: vscode.Terminal) {
         const session = sessions.get(terminal);
@@ -374,14 +418,18 @@ export function registerSsh(context: vscode.ExtensionContext) {
                 throw new Error("主机已变更，请重新选择。");
             const saved = current.filter((h) => h.name !== previous?.name);
             if (next) saved.push(next);
-            validateHosts(saved);
             const file = configPath();
-            await syncConfig(file, saved);
+            const resolved = await syncConfig(file, saved);
             try {
                 if (JSON.stringify(hosts()) !== JSON.stringify(current)) {
                     throw new Error("主机列表刚被更新，请重试。");
                 }
-                await config().update("hosts", saved, vscode.ConfigurationTarget.Global);
+                await config().update("hosts", resolved, vscode.ConfigurationTarget.Global);
+                if (next && resolved.at(-1)?.name !== next.name) {
+                    void vscode.window.showInformationMessage(
+                        "重名 SSH 主机已保存为 " + resolved.at(-1)!.name,
+                    );
+                }
             } catch (error) {
                 await syncConfig(file, hosts());
                 throw error;
@@ -471,7 +519,12 @@ export function registerSsh(context: vscode.ExtensionContext) {
                                     !!existing,
                                     signal,
                                 );
-                            else await upload(args, uri.fsPath, remote, !!existing, signal);
+                            else {
+                                const mode = existing
+                                    ? await readRemoteMode(file, host.name, remote, signal)
+                                    : undefined;
+                                await upload(args, uri.fsPath, remote, mode, signal);
+                            }
                         }
                     }
                 } finally {
@@ -481,10 +534,63 @@ export function registerSsh(context: vscode.ExtensionContext) {
             },
         );
     }
-    function command<T>(id: string, run: (node: T) => unknown) {
-        return vscode.commands.registerCommand("intelligit.ssh." + id, async (node: T) => {
+    async function deleteSelected(clicked?: FileNode, selection?: readonly FileNode[]) {
+        if (!clicked) return;
+        const host = requireHost(active);
+        const terminal = terminalFor(host);
+        const session = terminal && sessions.get(terminal);
+        if (!session) return;
+        const selected = selection ?? fileTree.selection;
+        const nodes = selected.some((n) => matches(n.host, clicked.host) && n.path === clicked.path)
+            ? selected
+            : [clicked];
+        if (
+            nodes.some(
+                (n) =>
+                    !matches(n.host, host) ||
+                    n.directory ||
+                    !path.posix.isAbsolute(n.path) ||
+                    n.path === "/" ||
+                    path.posix.normalize(n.path) !== n.path,
+            )
+        ) {
+            throw new Error("请选择同一主机下的文件。");
+        }
+        const paths = [...new Set(nodes.map((n) => n.path))];
+        const configFile = configPath();
+        const choice = await vscode.window.showWarningMessage(
+            `从 ${host.name} 删除 ${paths.length} 个文件？`,
+            {
+                modal: true,
+                detail: `${host.target}\n${paths.map((file) => JSON.stringify(file)).join("\n")}\n\n此操作无法撤销。`,
+            },
+            "删除",
+        );
+        if (choice !== "删除") return;
+        requireHost(host);
+        if (
+            !matches(active, host) ||
+            session.lifetime.signal.aborted ||
+            configFile !== configPath()
+        ) {
+            throw new Error("连接已变更，请重新选择文件。");
+        }
+        try {
+            if (session.password)
+                await session.password.deleteFiles(paths, session.lifetime.signal);
+            else await deleteFiles(sftpArgs(configFile, host.name), paths, session.lifetime.signal);
+        } catch (error) {
+            throw new Error("批量删除中断，请检查远程文件列表。 " + detail(error), {
+                cause: error,
+            });
+        } finally {
+            if (matches(active, host)) refreshFiles();
+        }
+    }
+    function command<Args extends unknown[]>(id: string, run: (...args: Args) => unknown) {
+        return vscode.commands.registerCommand("intelligit.ssh." + id, async (...args: Args) => {
             try {
-                await run(node);
+                await run(...args);
             } catch (error) {
                 if ((error as Error).name !== "AbortError")
                     void vscode.window.showErrorMessage(detail(error));
@@ -545,6 +651,7 @@ export function registerSsh(context: vscode.ExtensionContext) {
             }
         }),
         command("upload", (node?: FileNode) => transfer(node, true)),
+        command("deleteFiles", deleteSelected),
         command("download", (node: FileNode) => transfer(node, false)),
         vscode.window.onDidChangeActiveTerminal((t) => {
             const host = t && sessions.get(t)?.host;

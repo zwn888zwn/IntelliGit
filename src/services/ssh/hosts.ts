@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 export interface SshHost {
@@ -25,16 +25,13 @@ export function parseTarget(raw: string) {
     return { hostname: match[2].replace(/^\[|\]$/g, ""), user: match[1], port };
 }
 
-export function validateHosts(value: unknown): SshHost[] {
+export function validateHosts(value: unknown, occupied = new Set<string>()): SshHost[] {
     if (!Array.isArray(value)) throw new Error("SSH 主机列表格式错误。");
-    const names = new Set<string>();
-    return value.map((host: SshHost) => {
+    const validated = value.map((host: SshHost) => {
         if (!host || typeof host.name !== "string" || !alias.test(host.name) ||
             typeof host.target !== "string" || typeof host.group !== "string") {
             throw new Error("主机别名可使用中英文、数字、下划线、短横线和点。");
         }
-        if (names.has(host.name.toLowerCase())) throw new Error(`主机别名重复：${host.name}`);
-        names.add(host.name.toLowerCase());
         parseTarget(host.target);
         const saved: SshHost = { name: host.name, target: host.target.trim(), group: host.group.trim() };
         if (host.auth === "password") {
@@ -51,12 +48,25 @@ export function validateHosts(value: unknown): SshHost[] {
         }
         return saved;
     });
+    const requested = new Set(validated.map(host => host.name.toLowerCase()));
+    return validated.map(host => {
+        let name = host.name;
+        if (occupied.has(name.toLowerCase())) {
+            // Stable across windows and devices even before Settings Sync writes the new alias.
+            let attempt = 0;
+            do {
+                const suffix = createHash("sha256").update(JSON.stringify([host.name, host.target, attempt++])).digest("hex").slice(0, 6);
+                name = host.name + "-" + suffix;
+            } while (occupied.has(name.toLowerCase()) || requested.has(name.toLowerCase()));
+        }
+        occupied.add(name.toLowerCase());
+        return name === host.name ? host : { ...host, name };
+    });
 }
 
 // Place the generated hosts before the first conditional block. Global directives
 // keep their original scope, and an existing Host * remains a fallback.
-export function renderConfig(original: string, hosts: SshHost[]): string {
-    validateHosts(hosts);
+function prepareConfig(original: string, requested: SshHost[]) {
     const lines = original.match(/[^\n]*\n|[^\n]+$/g) ?? [];
     const starts = lines.flatMap((line, index) => line.trim() === marker ? [index] : []);
     const ends = lines.flatMap((line, index) => line.trim() === endMarker ? [index] : []);
@@ -64,15 +74,15 @@ export function renderConfig(original: string, hosts: SshHost[]): string {
         throw new Error("SSH 配置中的 IntelliGit 标记不完整，请检查配置文件。");
     }
     if (starts.length) lines.splice(starts[0], ends[0] - starts[0] + 1);
-    if (!hosts.length) return lines.join("");
-
-    const names = new Set(hosts.map(host => host.name.toLowerCase()));
+    const occupied = new Set<string>();
     for (const line of lines) {
         const spec = /^\s*Host[\s=]+([^#]+)/i.exec(line)?.[1];
-        if (spec?.trim().split(/\s+/).some(name => names.has(name.replace(/^"|"$/g, "").toLowerCase()))) {
-            throw new Error("SSH 配置中已有同名 Host。请换一个主机别名。");
+        for (const name of spec?.trim().split(/\s+/) ?? []) {
+            occupied.add(name.replace(/^"|"$/g, "").toLowerCase());
         }
     }
+    const hosts = validateHosts(requested, occupied);
+    if (!hosts.length) return { text: lines.join(""), hosts };
     const eol = original.includes("\r\n") ? "\r\n" : "\n";
     const block = [marker];
     for (const host of hosts) {
@@ -86,7 +96,11 @@ export function renderConfig(original: string, hosts: SshHost[]): string {
     const at = first < 0 ? lines.length : first;
     if (at && !lines[at - 1].endsWith("\n")) lines[at - 1] += eol;
     lines.splice(at, 0, block.join(eol) + eol);
-    return lines.join("");
+    return { text: lines.join(""), hosts };
+}
+
+export function renderConfig(original: string, hosts: SshHost[]): string {
+    return prepareConfig(original, hosts).text;
 }
 
 async function readConfig(file: string) {
@@ -102,7 +116,8 @@ export async function syncConfig(config: string, hosts: SshHost[]) {
         if (await fs.lstat(config).catch(() => undefined)) throw new Error("SSH 配置链接的目标不存在。", { cause: error });
     }
     const current = await readConfig(file);
-    if (renderConfig(current, hosts) === current) return;
+    const initial = prepareConfig(current, hosts);
+    if (initial.text === current) return initial.hosts;
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const lock = file + ".intelligit-lock";
     for (let attempt = 0; ; attempt++) {
@@ -116,12 +131,13 @@ export async function syncConfig(config: string, hosts: SshHost[]) {
     const temp = path.join(path.dirname(file), ".intelligit-" + randomUUID());
     try {
         const before = await readConfig(file);
-        const after = renderConfig(before, hosts);
-        if (before === after) return;
+        const after = prepareConfig(before, hosts);
+        if (before === after.text) return after.hosts;
         const mode = (await fs.stat(file).catch(() => undefined))?.mode ?? 0o600;
-        await fs.writeFile(temp, after, { flag: "wx", mode: mode & 0o777 });
+        await fs.writeFile(temp, after.text, { flag: "wx", mode: mode & 0o777 });
         if (await readConfig(file) !== before) throw new Error("SSH 配置刚被其他程序修改，请重试。");
         await fs.rename(temp, file);
+        return after.hosts;
     } finally {
         try { await fs.rm(temp, { force: true }); } finally { await fs.rmdir(lock); }
     }
