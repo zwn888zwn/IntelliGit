@@ -21,7 +21,8 @@ import { buildWebviewShellHtml } from "./webviewHtml";
 
 type Session = { host: SshHost; lifetime: AbortController; password?: PasswordSession };
 type Group = { group: string };
-type HostNode = Group | SshHost;
+type SessionNode = { host: SshHost; terminal: vscode.Terminal; label: string; id: number };
+type HostNode = Group | SshHost | SessionNode;
 type FileNode = { host: SshHost; path: string; directory: boolean };
 const changed = () => new vscode.EventEmitter<void>();
 const config = () => vscode.workspace.getConfiguration("intelligit.ssh");
@@ -92,21 +93,68 @@ export function registerSsh(context: vscode.ExtensionContext) {
             }
             hadHostSetting = original !== undefined;
         });
-    registerCopilotSsh(context, hosts, configPath, sync, credentials);
+    const terminalNodes = new Map<vscode.Terminal, SessionNode>();
+    const numbers = new Map<string, number>();
+    let nodeId = 0;
+    function nextLabel(host: SshHost, owner: "我的" | "Copilot") {
+        const key = owner + ":" + host.name;
+        const number = (numbers.get(key) ?? 0) + 1;
+        numbers.set(key, number);
+        return owner + " " + number;
+    }
+    function track(host: SshHost, terminal: vscode.Terminal, label: string) {
+        terminalNodes.set(terminal, { host, terminal, label, id: ++nodeId });
+        hostChanges.fire();
+    }
+    registerCopilotSsh(context, hosts, configPath, sync, credentials, {
+        create(host, pty) {
+            const label = nextLabel(host, "Copilot");
+            const terminal = vscode.window.createTerminal({
+                name: label + " · " + host.name,
+                pty,
+                isTransient: true,
+                iconPath: new vscode.ThemeIcon("copilot"),
+                location: vscode.TerminalLocation.Panel,
+            });
+            track(host, terminal, label);
+            return terminal;
+        },
+        ended(terminal) {
+            terminalNodes.delete(terminal);
+            hostChanges.fire();
+        },
+    });
     const hostTree = vscode.window.createTreeView<HostNode>("intelligit.sshHosts", {
         treeDataProvider: {
             onDidChangeTreeData: hostChanges.event,
             getParent(node) {
+                if ("terminal" in node) return node.host;
                 return "target" in node && node.group ? { group: node.group } : undefined;
             },
             getChildren(node) {
                 const saved = hosts().sort((a, b) => a.name.localeCompare(b.name));
-                if (node && "target" in node) return [];
+                if (node && "terminal" in node) return [];
+                if (node && "target" in node)
+                    return [...terminalNodes.values()].filter((n) => matches(n.host, node));
                 if (node) return saved.filter((host) => host.group === node.group);
                 const groups = [...new Set(saved.map((h) => h.group).filter(Boolean))].sort();
                 return [...groups.map((group) => ({ group })), ...saved.filter((h) => !h.group)];
             },
             getTreeItem(node) {
+                if ("terminal" in node) {
+                    const item = new vscode.TreeItem(node.label);
+                    item.id = "session:" + node.id;
+                    item.contextValue = "intelligitSshSession";
+                    item.iconPath = new vscode.ThemeIcon(
+                        node.label.startsWith("Copilot") ? "copilot" : "terminal",
+                    );
+                    item.command = {
+                        command: "intelligit.ssh.showSession",
+                        title: "显示终端",
+                        arguments: [node],
+                    };
+                    return item;
+                }
                 if (!("target" in node)) {
                     const item = new vscode.TreeItem(
                         node.group,
@@ -116,9 +164,17 @@ export function registerSsh(context: vscode.ExtensionContext) {
                     item.iconPath = new vscode.ThemeIcon("folder");
                     return item;
                 }
-                const item = new vscode.TreeItem(node.name);
+                const count = [...terminalNodes.values()].filter((n) =>
+                    matches(n.host, node),
+                ).length;
+                const item = new vscode.TreeItem(
+                    node.name,
+                    count
+                        ? vscode.TreeItemCollapsibleState.Expanded
+                        : vscode.TreeItemCollapsibleState.None,
+                );
                 item.id = "host:" + node.name;
-                item.description = node.target;
+                item.description = count ? node.target + " · " + count + " 个会话" : node.target;
                 item.tooltip = node.name + " · " + node.target;
                 item.contextValue = terminalFor(node)
                     ? "intelligitSshHostConnected"
@@ -127,11 +183,12 @@ export function registerSsh(context: vscode.ExtensionContext) {
                     "remote",
                     matches(node, active) ? new vscode.ThemeColor("terminal.ansiGreen") : undefined,
                 );
-                item.command = {
-                    command: "intelligit.ssh.connect",
-                    title: "连接",
-                    arguments: [node],
-                };
+                if (!count)
+                    item.command = {
+                        command: "intelligit.ssh.connect",
+                        title: "连接",
+                        arguments: [node],
+                    };
                 return item;
             },
         },
@@ -236,8 +293,9 @@ export function registerSsh(context: vscode.ExtensionContext) {
     }
     function createTerminal(session: Session, parent?: vscode.Terminal) {
         const host = requireHost(session.host);
+        const label = nextLabel(host, "我的");
         const options = {
-            name: host.name,
+            name: label + " · " + host.name,
             iconPath: new vscode.ThemeIcon("remote"),
             location: parent ? { parentTerminal: parent } : vscode.TerminalLocation.Panel,
         };
@@ -250,7 +308,7 @@ export function registerSsh(context: vscode.ExtensionContext) {
                   cwd: os.homedir(),
               });
         sessions.set(terminal, session);
-        hostChanges.fire();
+        track(host, terminal, label);
         return terminal;
     }
     async function openSession(host: SshHost, parent?: vscode.Terminal) {
@@ -301,6 +359,7 @@ export function registerSsh(context: vscode.ExtensionContext) {
     }
     function forgetTerminal(terminal: vscode.Terminal) {
         const session = sessions.get(terminal);
+        if (terminalNodes.delete(terminal)) hostChanges.fire();
         if (!session) return;
         sessions.delete(terminal);
         if ([...sessions.values()].includes(session)) return;
@@ -308,7 +367,11 @@ export function registerSsh(context: vscode.ExtensionContext) {
         session.password?.dispose();
         if (matches(active, session.host)) {
             const foreground = vscode.window.activeTerminal;
-            select(foreground ? sessions.get(foreground)?.host : undefined);
+            select(
+                terminalFor(session.host)
+                    ? session.host
+                    : foreground && sessions.get(foreground)?.host,
+            );
         } else hostChanges.fire();
     }
     function disconnect(host: SshHost) {
@@ -628,6 +691,20 @@ export function registerSsh(context: vscode.ExtensionContext) {
             }
         }),
         command("connect", (node: SshHost) => connect(node)),
+        command("showSession", (node: SessionNode) => {
+            if (terminalNodes.get(node.terminal) === node) node.terminal.show();
+        }),
+        command("closeSession", (node: SessionNode) => {
+            if (terminalNodes.get(node.terminal) === node) node.terminal.dispose();
+        }),
+        command("newSession", async (node: SshHost) => {
+            const selection = ++latestSelection;
+            const terminal = await openSession(requireHost(node));
+            if (selection === latestSelection) {
+                select(node);
+                terminal.show();
+            }
+        }),
         command("split", (node: SshHost) => connect(node, true)),
         command("disconnect", (host: SshHost) => disconnect(host)),
         command("refresh", refreshFiles),

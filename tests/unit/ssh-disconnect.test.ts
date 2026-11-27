@@ -7,6 +7,7 @@ import { Server, utils } from "ssh2";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import type * as VS from "vscode";
+import { window } from "vscode";
 import type { SshHost } from "../../src/services/ssh/hosts";
 import { diagnosticCommand } from "../../src/services/ssh/diagnosticCommand";
 import { registerCopilotSsh } from "../../src/services/ssh/copilotSsh";
@@ -129,7 +130,7 @@ it("keeps split siblings alive, clears the last host and disconnects only the ch
         state.terminals[0].dispose();
         expect(tree.getTreeItem(a).contextValue).toBe("intelligitSshHostConnected");
         await run("disconnect", a);
-        expect(state.terminals.map((t) => t.name)).toEqual(["b"]);
+        expect(state.terminals.map((t) => t.name)).toEqual(["我的 1 · b"]);
         expect(tree.getTreeItem(a).contextValue).toBe("intelligitSshHost");
         state.terminals[0].dispose();
         expect(await state.views.get("intelligit.sshFiles").treeDataProvider.getChildren()).toEqual(
@@ -167,11 +168,11 @@ it("connects and focuses other hosts while one authentication is pending", async
         repeated = connect(slow);
         await connect(fast);
         await connect(fast);
-        expect(state.terminals.map((t) => t.name)).toEqual(["fast"]);
+        expect(state.terminals.map((t) => t.name)).toEqual(["我的 1 · fast"]);
         expect(state.terminals[0].show).toHaveBeenCalledTimes(2);
         release();
         await Promise.all([first, repeated]);
-        expect(state.terminals.map((t) => t.name)).toEqual(["fast", "slow"]);
+        expect(state.terminals.map((t) => t.name)).toEqual(["我的 1 · fast", "我的 1 · slow"]);
         expect(state.terminals[1].show).not.toHaveBeenCalled();
         expect(auth).toHaveBeenCalledTimes(1);
     } finally {
@@ -238,60 +239,75 @@ it.skipIf(!sftpBinary)(
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ssh-pw-wire-")),
             session = new PasswordSession();
         let logins = 0;
-        const server = new Server(
-            { hostKeys: [utils.generateKeyPairSync("ed25519").private] },
-            (client) => {
-                client
-                    .on("authentication", (ctx) => {
-                        if (
-                            ctx.method === "password" &&
-                            ctx.username === "fixture" &&
-                            ctx.password === "fixture-only"
-                        ) {
-                            logins++;
-                            ctx.accept();
-                        } else ctx.reject(["password"]);
-                    })
-                    .on("ready", () =>
-                        client.on("session", (accept) => {
-                            const s = accept();
-                            s.on("exec", (ok, no, info) => {
-                                if (
-                                    info.command !==
+        const identity = utils.generateKeyPairSync("ed25519");
+        const publicKey = utils.parseKey(identity.public);
+        if (publicKey instanceof Error || Array.isArray(publicKey)) throw Error("fixture key");
+        const hostKey = utils.generateKeyPairSync("ed25519");
+        const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
+            client
+                .on("authentication", (ctx) => {
+                    if (
+                        ctx.method === "password" &&
+                        ctx.username === "fixture" &&
+                        ctx.password === "fixture-only"
+                    ) {
+                        logins++;
+                        ctx.accept();
+                    } else if (
+                        ctx.method === "publickey" &&
+                        ctx.username === "fixture" &&
+                        ctx.key.data.equals(publicKey.getPublicSSH()) &&
+                        (!ctx.signature || publicKey.verify(ctx.blob!, ctx.signature) === true)
+                    ) {
+                        if (ctx.signature) logins++;
+                        ctx.accept();
+                    } else ctx.reject(["password", "publickey"]);
+                })
+                .on("ready", () =>
+                    client.on("session", (accept) => {
+                        const s = accept();
+                        s.on("exec", (ok, no, info) => {
+                            if (
+                                info.command !== "sh -s" &&
+                                info.command !==
                                     diagnosticCommand("tail -n 2 service.log | grep ERROR", dir)
-                                )
-                                    return no();
-                                const ch = ok(),
-                                    child = spawn("/bin/sh", ["-c", info.command], { cwd: dir });
-                                child.stdout.pipe(ch, { end: false });
-                                child.stderr.pipe(ch.stderr, { end: false });
-                                child.on("close", (code) => {
-                                    ch.exit(code ?? 1);
-                                    ch.end();
-                                });
-                            });
-                            s.on("pty", (ok) => ok?.()).on("shell", (ok) => {
-                                const stream = ok();
-                                stream.write("test-shell");
-                                stream.on("data", (data: Buffer) => stream.write(data));
-                            });
-                            s.on("subsystem", (ok, no, info) => {
-                                if (info.name !== "sftp") return no();
-                                const ch = ok(),
-                                    child = spawn(sftpBinary!, [], {
-                                        cwd: dir,
-                                        stdio: ["pipe", "pipe", "ignore"],
-                                    });
+                            )
+                                return no();
+                            const ch = ok(),
+                                child = spawn("/bin/sh", ["-c", info.command], { cwd: dir });
+                            if (info.command === "sh -s") {
                                 ch.pipe(child.stdin);
-                                child.stdout.pipe(ch);
                                 ch.on("close", () => child.kill());
                                 child.stdin.on("error", () => {});
+                            }
+                            child.stdout.pipe(ch, { end: false });
+                            child.stderr.pipe(ch.stderr, { end: false });
+                            child.on("close", (code) => {
+                                ch.exit(code ?? 1);
+                                ch.end();
                             });
-                        }),
-                    )
-                    .on("error", () => {});
-            },
-        );
+                        });
+                        s.on("pty", (ok) => ok?.()).on("shell", (ok) => {
+                            const stream = ok();
+                            stream.write("test-shell");
+                            stream.on("data", (data: Buffer) => stream.write(data));
+                        });
+                        s.on("subsystem", (ok, no, info) => {
+                            if (info.name !== "sftp") return no();
+                            const ch = ok(),
+                                child = spawn(sftpBinary!, [], {
+                                    cwd: dir,
+                                    stdio: ["pipe", "pipe", "ignore"],
+                                });
+                            ch.pipe(child.stdin);
+                            child.stdout.pipe(ch);
+                            ch.on("close", () => child.kill());
+                            child.stdin.on("error", () => {});
+                        });
+                    }),
+                )
+                .on("error", () => {});
+        });
         try {
             await new Promise<void>((resolve, reject) => {
                 server.on("error", reject);
@@ -361,6 +377,10 @@ it.skipIf(!sftpBinary)(
                 () => path.join(dir, "my config"),
                 async () => {},
                 creds,
+                {
+                    create: (host, pty) => window.createTerminal({ name: host.name, pty }),
+                    ended: vi.fn(),
+                },
             );
             const token = {
                 isCancellationRequested: false,
@@ -376,13 +396,6 @@ it.skipIf(!sftpBinary)(
                 expect(await tool("hosts", {})).toEqual([
                     { host: "fixture", group: "Test", auth: "password" },
                     { host: "keys", group: "", auth: "system" },
-                ]);
-                expect((await tool("connect", { host: "keys" })).args).toEqual([
-                    "-F",
-                    path.join(dir, "my config"),
-                    "-tt",
-                    "--",
-                    "keys",
                 ]);
                 const { sessionId } = await tool("connect", { host: "fixture" });
                 await fs.writeFile(
@@ -409,6 +422,44 @@ it.skipIf(!sftpBinary)(
                     (await session.list(dir, signal)).entries.some((e) => e.name === "service.log"),
                 ).toBe(true);
                 expect(logins).toBe(2);
+                // Validate the system client on a pinned loopback server, with an isolated key and config.
+                await fs.writeFile(path.join(dir, "key"), identity.private, { mode: 0o600 });
+                await fs.writeFile(
+                    path.join(dir, "known"),
+                    `[127.0.0.1]:${a.port} ${hostKey.public}\n`,
+                );
+                await fs.writeFile(
+                    path.join(dir, "my config"),
+                    [
+                        "Host keys",
+                        "HostName 127.0.0.1",
+                        "User fixture",
+                        "Port " + a.port,
+                        "IdentityFile " + path.join(dir, "key"),
+                        "IdentitiesOnly yes",
+                        "UserKnownHostsFile " + path.join(dir, "known"),
+                        "StrictHostKeyChecking yes",
+                    ].join("\n") + "\n",
+                );
+                const keySession = await tool("connect", { host: "keys" });
+                expect(
+                    (await tool("run", { sessionId: keySession.sessionId, command: "pwd" }))
+                        .exitCode,
+                ).toBe(0);
+                expect(
+                    (
+                        await tool("run", {
+                            sessionId: keySession.sessionId,
+                            command: "tail -n 1 service.log",
+                            cwd: dir,
+                        })
+                    ).output,
+                ).toBe("ERROR sample\n");
+                await expect(
+                    tool("run", { sessionId: keySession.sessionId, command: "touch unexpected" }),
+                ).rejects.toThrow("支持");
+                await tool("disconnect", { sessionId: keySession.sessionId });
+                expect(logins).toBe(3);
             } finally {
                 for (const sub of context.subscriptions) sub.dispose();
             }
@@ -420,3 +471,105 @@ it.skipIf(!sftpBinary)(
         }
     },
 );
+
+it("shows three personal and two separately controlled Copilot terminals on one host", async () => {
+    const { PasswordSession } = await import("../../src/services/ssh/passwordSession");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ssh-owners-"));
+    const host: SshHost = {
+        name: "demo",
+        target: "fixture@localhost",
+        group: "",
+        auth: "password",
+    };
+    state.config = path.join(dir, "config");
+    state.saved = [host];
+    state.inputs.mockResolvedValue("fixture-only");
+    const clients: PasswordSession[] = [];
+    const auth = vi.spyOn(PasswordSession.prototype, "connect").mockImplementation(async function (
+        this: PasswordSession,
+    ) {
+        clients.push(this);
+    });
+    const shell = vi
+        .spyOn(PasswordSession.prototype, "terminal")
+        .mockReturnValue({ onDidWrite: vi.fn(), open() {}, close() {} });
+    const killed: PasswordSession[] = [];
+    const dispose = vi.spyOn(PasswordSession.prototype, "dispose").mockImplementation(function (
+        this: PasswordSession,
+    ) {
+        killed.push(this);
+    });
+    const subs: VS.Disposable[] = [];
+    registerSsh({ subscriptions: subs } as VS.ExtensionContext);
+    const token = {
+        isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose() {} }),
+    };
+    const tool = async (name: string, input: unknown) =>
+        JSON.parse(
+            (await state.tools.get("intelligit_ssh_" + name).invoke({ input }, token)).content[0]
+                .value,
+        );
+    const tree = state.views.get("intelligit.sshHosts").treeDataProvider;
+    try {
+        for (let i = 0; i < 3; i++) await state.commands.get("intelligit.ssh.newSession")(host);
+        const first = await tool("connect", { host: host.name });
+        const second = await tool("connect", { host: host.name });
+        expect(first.sessionId).not.toBe(second.sessionId);
+        const nodes = tree.getChildren(host);
+        expect(nodes.map((n: { label: string }) => n.label)).toEqual([
+            "我的 1",
+            "我的 2",
+            "我的 3",
+            "Copilot 1",
+            "Copilot 2",
+        ]);
+        expect(state.terminals).toHaveLength(5);
+        expect(nodes[3].terminal.show).not.toHaveBeenCalled();
+        await state.commands.get("intelligit.ssh.showSession")(nodes[3]);
+        expect(nodes[3].terminal.show).toHaveBeenCalledOnce();
+        let transcript = "";
+        nodes[3].terminal.creationOptions.pty.onDidWrite((chunk: string) => {
+            transcript += chunk;
+        });
+        let finish!: () => void;
+        const gate = new Promise<void>((ok) => {
+            finish = ok;
+        });
+        const diagnose = vi
+            .spyOn(clients[3], "diagnose")
+            .mockImplementation(async (_input, _cwd, _signal, write) => {
+                write?.(Buffer.from("first line\n"));
+                await gate;
+                return { output: "first line\n", exitCode: 0, truncated: false };
+            });
+        try {
+            const running = tool("run", { sessionId: first.sessionId, command: "pwd" });
+            await vi.waitFor(() => expect(transcript).toContain("$ pwd\r\nfirst line\r\n"));
+            expect(transcript).not.toContain("退出码");
+            finish();
+            await running;
+            expect(transcript).toContain("退出码 0");
+        } finally {
+            finish();
+            diagnose.mockRestore();
+        }
+        await tool("disconnect", { sessionId: first.sessionId });
+        expect(killed).toEqual([clients[3]]);
+        expect(tree.getChildren(host)).toHaveLength(4);
+        await state.commands.get("intelligit.ssh.closeSession")(nodes[1]);
+        expect(tree.getChildren(host)).toHaveLength(3);
+        nodes[4].terminal.dispose();
+        await expect(tool("run", { sessionId: second.sessionId, command: "pwd" })).rejects.toThrow(
+            "重新连接",
+        );
+        expect(killed).toEqual([clients[3], clients[1], clients[4]]);
+    } finally {
+        for (const t of [...state.terminals]) t.dispose();
+        for (const sub of subs) sub?.dispose?.();
+        auth.mockRestore();
+        dispose.mockRestore();
+        shell.mockRestore();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});

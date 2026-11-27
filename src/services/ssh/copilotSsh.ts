@@ -3,11 +3,16 @@ import { randomUUID } from "node:crypto";
 import type { SshHost } from "./hosts";
 import type { HostCredentials } from "./hostCredentials";
 import type { PasswordSession } from "./passwordSession";
-import { configArgs } from "./transport";
+import { SystemDiagnosticSession } from "./systemDiagnosticSession";
+import { StringDecoder } from "node:string_decoder";
+import { stripVTControlCharacters } from "node:util";
 
 type AgentConnection = {
     host: SshHost;
-    client: PasswordSession;
+    client: PasswordSession | SystemDiagnosticSession;
+    terminal: vscode.Terminal;
+    write: (text: string) => void;
+    busy: boolean;
     timer: ReturnType<typeof setTimeout>;
 };
 const idleMs = 10 * 60 * 1000;
@@ -20,6 +25,10 @@ export function registerCopilotSsh(
     configPath: () => string,
     sync: () => Promise<void>,
     credentials: HostCredentials,
+    view: {
+        create(host: SshHost, pty: vscode.Pseudoterminal): vscode.Terminal;
+        ended(terminal: vscode.Terminal): void;
+    },
 ) {
     if (!vscode.lm?.registerTool) return;
     const connections = new Map<string, AgentConnection>();
@@ -39,6 +48,8 @@ export function registerCopilotSsh(
         connections.delete(id);
         clearTimeout(entry.timer);
         entry.client.dispose();
+        entry.write("\r\n[已断开]\r\n");
+        view.ended(entry.terminal);
     };
     context.subscriptions.push({
         dispose: () => {
@@ -62,51 +73,96 @@ export function registerCopilotSsh(
         vscode.lm.registerTool<{ host: string }>("intelligit_ssh_connect", {
             prepareInvocation({ input }) {
                 const host = find(input.host);
-                return host.auth === "password"
-                    ? {
-                          invocationMessage: "连接 SSH · " + host.name,
-                          confirmationMessages: {
-                              title: "允许 Copilot 连接 " + host.name + "？",
-                              message: `使用 IntelliGit 凭据登录 ${host.target} 并运行只读诊断。`,
-                          },
-                      }
-                    : { invocationMessage: "读取系统 SSH 连接参数 · " + host.name };
+                return {
+                    invocationMessage: "连接 SSH · " + host.name,
+                    confirmationMessages: {
+                        title: "允许 Copilot 连接 " + host.name + "？",
+                        message: `在独立终端连接 ${host.target} 并运行只读诊断。`,
+                    },
+                };
             },
             async invoke({ input }, token) {
                 check(token);
                 await sync();
                 const host = find(input.host);
                 check(token);
-                if (host.auth !== "password") {
-                    return result({
-                        host: host.name,
-                        transport: "systemOpenSSH",
-                        executable: "ssh",
-                        args: [...configArgs(configPath()), "-tt", "--", host.name],
-                        next: "Start this SSH command using your native terminal tool in async mode. Use its terminal ID for input and output. Send exit when done.",
-                    });
-                }
-                const { PasswordSession } = await import("./passwordSession");
-                const client = new PasswordSession();
-                const cancel = token.onCancellationRequested(() => client.dispose());
+                const sessionId = randomUUID();
+                const ended = () => close(sessionId);
+                const client =
+                    host.auth === "password"
+                        ? new (await import("./passwordSession")).PasswordSession()
+                        : new SystemDiagnosticSession(configPath(), host.name, ended);
+                const output = new vscode.EventEmitter<string>();
+                let opened = false,
+                    backlog = "";
+                const write = (text: string) => {
+                    if (opened) output.fire(text);
+                    else backlog = (backlog + text).slice(-65536);
+                };
+                const pty: vscode.Pseudoterminal = {
+                    onDidWrite: output.event,
+                    open() {
+                        opened = true;
+                        output.fire(backlog);
+                        backlog = "";
+                    },
+                    close() {
+                        ended();
+                        output.dispose();
+                    },
+                };
+                let terminal: vscode.Terminal;
                 try {
-                    const password = await credentials.read(host);
                     check(token);
-                    if (JSON.stringify(find(input.host)) !== JSON.stringify(host))
-                        throw new Error("主机配置已变更，请重新连接。");
-                    await client.connect(host, password, context.globalState);
-                    check(token);
-                    await credentials.rememberLogin(host, password);
-                    check(token);
-                    const sessionId = randomUUID();
-                    connections.set(sessionId, {
-                        host,
-                        client,
-                        timer: setTimeout(() => close(sessionId), idleMs),
-                    });
-                    return result({ host: host.name, transport: "intelligit", sessionId });
+                    terminal = view.create(host, pty);
                 } catch (error) {
                     client.dispose();
+                    output.dispose();
+                    throw error;
+                }
+                connections.set(sessionId, {
+                    host,
+                    client,
+                    terminal,
+                    write,
+                    busy: false,
+                    timer: setTimeout(ended, idleMs),
+                });
+                const cancel = token.onCancellationRequested(ended);
+                try {
+                    check(token);
+                    if (client instanceof SystemDiagnosticSession) {
+                        await client.diagnose(
+                            "pwd",
+                            undefined,
+                            new AbortController().signal,
+                            () => {},
+                        );
+                    } else {
+                        const password = await credentials.read(host);
+                        check(token);
+                        if (
+                            !connections.has(sessionId) ||
+                            JSON.stringify(find(input.host)) !== JSON.stringify(host)
+                        )
+                            throw new Error("主机或会话已变更，请重新连接。");
+                        await client.connect(host, password, context.globalState, ended);
+                        await credentials.rememberLogin(host, password);
+                    }
+                    check(token);
+                    if (!connections.has(sessionId)) throw new Error("SSH 会话已断开。");
+                    write("[已连接] " + host.name + "\r\n");
+                    return result({
+                        host: host.name,
+                        transport: "intelligit",
+                        sessionId,
+                        next: "Run diagnostics with sshRun using this sessionId so the user sees live output. Finish with sshDisconnect.",
+                    });
+                } catch (error) {
+                    write(
+                        stripVTControlCharacters(String(error)).replace(/\p{Cc}/gu, " ") + "\r\n",
+                    );
+                    ended();
                     throw error;
                 } finally {
                     cancel.dispose();
@@ -125,21 +181,46 @@ export function registerCopilotSsh(
                     const entry = connections.get(input.sessionId);
                     if (!entry) throw new Error("诊断会话已关闭或过期，请重新连接。");
                     const current = savedHosts().find((h) => h.name === entry.host.name);
-                    if (current?.target !== entry.host.target || current?.auth !== "password") {
+                    if (
+                        current?.target !== entry.host.target ||
+                        current?.auth !== entry.host.auth
+                    ) {
                         close(input.sessionId);
                         throw new Error("主机配置已变更，请重新连接。");
                     }
+                    if (entry.busy) throw new Error("此会话正在执行命令。");
+                    entry.busy = true;
                     entry.timer.refresh();
                     const abort = new AbortController();
                     const cancel = token.onCancellationRequested(() => abort.abort());
+                    const decoder = new StringDecoder("utf8");
+                    const print = (text: string) =>
+                        entry.write(
+                            stripVTControlCharacters(text)
+                                .replace(/[^\P{Cc}\n\t]/gu, "")
+                                .replace(/\n/g, "\r\n"),
+                        );
                     try {
+                        check(token);
+                        print("$ " + input.command + "\n");
                         const run = await entry.client.diagnose(
                             input.command,
                             input.cwd,
                             abort.signal,
+                            (bytes) => print(decoder.write(bytes)),
+                        );
+                        print(decoder.end());
+                        entry.write(
+                            run.truncated
+                                ? "\r\n[输出已截断]\r\n"
+                                : `\r\n[退出码 ${run.exitCode ?? "未知"}]\r\n`,
                         );
                         return result({ host: entry.host.name, ...run });
+                    } catch (error) {
+                        print(String(error) + "\n");
+                        throw error;
                     } finally {
+                        entry.busy = false;
                         cancel.dispose();
                     }
                 },

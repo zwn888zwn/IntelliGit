@@ -24,13 +24,14 @@ export class PasswordSession {
     private files?: Promise<SFTPWrapper>;
     private closed = false;
 
-    async connect(host: SshHost, password: string, state: vscode.Memento) {
+    async connect(host: SshHost, password: string, state: vscode.Memento, onClose?: () => void) {
         const { hostname, user = os.userInfo().username, port = 22 } = parseTarget(host.target);
         const endpoint = hostname + ":" + port;
         const key = "ssh.fingerprint." + endpoint;
         await new Promise<void>((resolve, reject) => {
             this.client.once("ready", resolve).once("close", () => {
                 this.closed = true;
+                onClose?.();
                 reject(new Error("SSH 连接已断开。"));
             });
             this.client.on("error", reject);
@@ -70,7 +71,12 @@ export class PasswordSession {
     dispose() {
         this.client.destroy();
     }
-    async diagnose(input: string, cwd: string | undefined, cancelled: AbortSignal) {
+    async diagnose(
+        input: string,
+        cwd: string | undefined,
+        cancelled: AbortSignal,
+        write?: (bytes: Buffer) => void,
+    ) {
         const command = diagnosticCommand(input, cwd);
         const signal = AbortSignal.any([cancelled, AbortSignal.timeout(30_000)]);
         signal.throwIfAborted();
@@ -109,7 +115,9 @@ export class PasswordSession {
                 const collect = (chunk: Buffer) => {
                     if (finished) return;
                     const remaining = 32768 - count;
-                    chunks.push(chunk.subarray(0, remaining));
+                    const part = chunk.subarray(0, remaining);
+                    chunks.push(part);
+                    write?.(part);
                     count += Math.min(chunk.length, remaining);
                     if (chunk.length > remaining) {
                         complete(null, true);
