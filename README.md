@@ -13,6 +13,14 @@ IntelliGit brings a JetBrains-style Git workflow into VS Code, so you can commit
 
 ## Core Workflows
 
+### SSH hosts and remote files
+
+Open **IntelliGit SSH** in the Activity Bar. Click **+**, paste `ssh user@host` (or `user@host:port`), then enter a host alias and optional group. Selecting a host opens its native VS Code terminal in the bottom panel. Selecting it again focuses the existing session. Use the pencil on a host to edit its connection. Right-click to split the terminal. The disconnect action closes every IntelliGit terminal for that host. Closing its last terminal also ends its file session and cancels transfers.
+
+The lower sidebar follows the active SSH terminal. Expand folders, use the upload button or drop local files onto a directory, and use the download action on a remote file. This version uses desktop OpenSSH on macOS and Windows (Windows OpenSSH Client), a POSIX shell for directory listings, and OpenSSH SFTP for transfers. Complete first-host verification in the terminal and refresh the file tree. For a password-only server select **登录密码** in the host editor. This mode connects directly to the address in the form, verifies the server fingerprint, and shares one authenticated SSH connection between the native terminal panes and SFTP. Use system OpenSSH for local SSH config aliases or jump hosts.
+
+Enable VS Code Settings Sync on both machines to share the `intelligit.ssh.hosts` user setting (alias, address, user, port and group). IntelliGit writes a marked section of ordinary `Host` entries into the user-level `remote.SSH.configFile` or the default `~/.ssh/config`, so Remote - SSH can select the same aliases. Keep machine-specific key paths in your local OpenSSH configuration. Password hosts can prompt at login, use the local VS Code credential store, or opt in to encrypted password sync. For encrypted sync, choose a separate passphrase (at least 12 characters). A new machine needs that passphrase once. Settings contain salted scrypt / AES-256-GCM ciphertext. The unlock passphrase stays in the local credential store. Remote - SSH reads the aliases and handles its own authentication.
+
 ### Declaration Insights and TODO
 
 - Function, method, type, constant and package-variable declarations show reference counts and Git authors above the declaration, using native CodeLens. Go follows GoLand's package-level scope: fields and local variables are excluded; `main`, `init` and test entry points omit usage counts. Zero usage counts are hidden. Click a count to peek references, or an author to toggle the file's Git blame annotations. The first author owns the most currently attributed lines; `+N` counts other authors. Unsaved text is used without saving or staging it. This requires a language extension that provides document symbols and references, such as Go/gopls. Disable with `intelligit.symbolInsights.enabled`. VS Code’s `editor.codeLens` must be enabled.

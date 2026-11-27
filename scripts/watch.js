@@ -10,7 +10,7 @@ async function watch() {
         entryPoints: [path.resolve(__dirname, "../src/extension.ts")],
         bundle: true,
         outfile: path.resolve(__dirname, "../dist/extension.js"),
-        external: ["vscode"],
+        external: ["vscode", "cpu-features", "*.node"],
         format: "cjs",
         platform: "node",
         target: "node20",

@@ -84,7 +84,10 @@ import {
 } from "./services/worktreeService";
 import type { CreateWorktreePayload } from "./webviews/react/commitGraphTypes";
 
+import { registerSsh } from "./views/SshView";
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+    registerSsh(context);
     registerJsonPreview(context);
     context.subscriptions.push(new DiffOverlayController());
     context.subscriptions.push(new CopilotStatusBarController(context));

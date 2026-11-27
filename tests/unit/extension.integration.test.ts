@@ -655,6 +655,8 @@ vi.mock("vscode", () => ({
         onDidChangeActiveColorTheme: vi.fn(() => ({ dispose: vi.fn() })),
         registerWebviewViewProvider,
         registerCustomEditorProvider: vi.fn(() => ({ dispose: vi.fn() })),
+        onDidCloseTerminal: vi.fn(() => ({ dispose: vi.fn() })),
+        onDidChangeActiveTerminal: vi.fn(() => ({ dispose: vi.fn() })),
         createTreeView: vi.fn(() => ({
             badge: undefined,
             dispose: vi.fn(),
@@ -735,7 +737,7 @@ vi.mock("vscode", () => ({
     },
     workspace: {
         isTrusted: true,
-        getConfiguration: vi.fn(() => ({ get: (key: string, fallback: unknown) => key === "goRelationships.enabled" ? false : fallback })),
+        getConfiguration: vi.fn(() => ({ inspect: () => undefined, get: (key: string, fallback: unknown) => key === "goRelationships.enabled" ? false : fallback })),
         updateWorkspaceFolders,
         get workspaceFile() {
             return workspaceFile;
@@ -3988,7 +3990,9 @@ describe("extension integration", () => {
 
         workspaceFolders = undefined;
         await activate(context);
-        expect([...registeredCommands.keys()]).toEqual(["intelligit.previewJson", "intelligit.openRecentProject", "intelligit.showTodo"]);
+        expect(registeredCommands.has("intelligit.ssh.connect")).toBe(true);
+        expect([...registeredCommands.keys()].filter(id => !id.startsWith("intelligit.ssh.")))
+            .toEqual(["intelligit.previewJson", "intelligit.openRecentProject", "intelligit.showTodo"]);
         await registeredCommands.get("intelligit.openRecentProject")!();
         expect(executeCommandFallback).toHaveBeenCalledWith("workbench.action.openRecent");
         expect(registerWebviewViewProvider).toHaveBeenCalledTimes(3);

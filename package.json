@@ -40,6 +40,8 @@
         "onCustomEditor:intelligit.jsonPreview",
         "onStartupFinished",
         "workspaceContains:.git",
+        "onView:intelligit.sshHosts",
+        "onView:intelligit.sshFiles",
         "onView:intelligit.commitGraph",
         "onView:intelligit.commitPanel"
     ],
@@ -132,6 +134,7 @@
         ],
         "viewsContainers": {
             "activitybar": [
+                { "id": "intelligitSsh", "title": "IntelliGit SSH", "icon": "media/ssh.svg" },
                 {
                     "id": "intelligit",
                     "title": "IntelliGit",
@@ -147,7 +150,15 @@
                 }
             ]
         },
+        "viewsWelcome": [
+            { "view": "intelligit.sshHosts", "contents": "[添加 SSH 主机](command:intelligit.ssh.add)", "when": "!remoteName" },
+            { "view": "intelligit.sshFiles", "contents": "选择主机以浏览远程文件。", "when": "!remoteName && !intelligit.sshActive" }
+        ],
         "views": {
+            "intelligitSsh": [
+                { "id": "intelligit.sshHosts", "name": "主机", "when": "!remoteName" },
+                { "id": "intelligit.sshFiles", "name": "远程文件", "when": "!remoteName" }
+            ],
             "intelligitTodo": [{ "id": "intelligit.todo", "name": "", "type": "webview" }],
             "intelligit": [
                 {
@@ -175,6 +186,17 @@
             ]
         },
         "commands": [
+                {"command": "intelligit.ssh.add", "title": "添加 SSH 主机", "category": "IntelliGit SSH", "icon": "$(add)"},
+                {"command": "intelligit.ssh.edit", "title": "编辑主机", "category": "IntelliGit SSH", "icon": "$(edit)"},
+                {"command": "intelligit.ssh.remove", "title": "移除主机", "category": "IntelliGit SSH", "icon": "$(trash)"},
+                {"command": "intelligit.ssh.disconnect", "title": "断开此主机的所有 SSH 终端", "category": "IntelliGit SSH", "icon": "$(debug-disconnect)"},
+                {"command": "intelligit.ssh.connect", "title": "连接主机", "category": "IntelliGit SSH", "icon": "$(terminal)"},
+                {"command": "intelligit.ssh.split", "title": "拆分 SSH 终端", "category": "IntelliGit SSH", "icon": "$(split-horizontal)"},
+                {"command": "intelligit.ssh.up", "title": "上一级目录", "category": "IntelliGit SSH", "icon": "$(arrow-up)"},
+                {"command": "intelligit.ssh.goto", "title": "转到目录", "category": "IntelliGit SSH", "icon": "$(go-to-file)"},
+                {"command": "intelligit.ssh.refresh", "title": "刷新远程文件", "category": "IntelliGit SSH", "icon": "$(refresh)"},
+                {"command": "intelligit.ssh.upload", "title": "上传文件…", "category": "IntelliGit SSH", "icon": "$(cloud-upload)"},
+                {"command": "intelligit.ssh.download", "title": "下载文件…", "category": "IntelliGit SSH", "icon": "$(cloud-download)"},
             { "command": "intelligit.showTodo", "title": "Show TODO", "category": "IntelliGit", "icon": "$(checklist)" },
             {
                 "command": "intelligit.previewJson",
@@ -495,6 +517,19 @@
             }
         ],
         "menus": {
+            "commandPalette": [
+                { "command": "intelligit.ssh.add", "when": "!remoteName" },
+                {"command": "intelligit.ssh.edit", "when": "false"},
+                {"command": "intelligit.ssh.remove", "when": "false"},
+                {"command": "intelligit.ssh.disconnect", "when": "false"},
+                {"command": "intelligit.ssh.connect", "when": "false"},
+                {"command": "intelligit.ssh.split", "when": "false"},
+                {"command": "intelligit.ssh.up", "when": "false"},
+                {"command": "intelligit.ssh.goto", "when": "false"},
+                {"command": "intelligit.ssh.refresh", "when": "false"},
+                {"command": "intelligit.ssh.upload", "when": "false"},
+                {"command": "intelligit.ssh.download", "when": "false"}
+            ],
             "explorer/context": [
                 {
                     "command": "intelligit.previewJson",
@@ -569,6 +604,11 @@
                 }
             ],
             "view/title": [
+                {"command": "intelligit.ssh.add", "when": "view == intelligit.sshHosts", "group": "navigation@1"},
+                {"command": "intelligit.ssh.up", "when": "view == intelligit.sshFiles && intelligit.sshActive", "group": "navigation@1"},
+                {"command": "intelligit.ssh.goto", "when": "view == intelligit.sshFiles && intelligit.sshActive", "group": "navigation@2"},
+                {"command": "intelligit.ssh.upload", "when": "view == intelligit.sshFiles && intelligit.sshActive", "group": "navigation@3"},
+                {"command": "intelligit.ssh.refresh", "when": "view == intelligit.sshFiles && intelligit.sshActive", "group": "navigation@4"},
                 {
                     "command": "intelligit.openRecentProject",
                     "when": "view == workbench.explorer.fileView",
@@ -655,6 +695,16 @@
                 }
             ],
             "view/item/context": [
+                {"command": "intelligit.ssh.disconnect", "when": "view == intelligit.sshHosts && viewItem == intelligitSshHostConnected", "group": "inline@2"},
+                {"command": "intelligit.ssh.disconnect", "when": "view == intelligit.sshHosts && viewItem == intelligitSshHostConnected", "group": "navigation@2"},
+                {"command": "intelligit.ssh.edit", "when": "view == intelligit.sshHosts && viewItem =~ /^intelligitSshHost/", "group": "inline@1"},
+                {"command": "intelligit.ssh.split", "when": "view == intelligit.sshHosts && viewItem =~ /^intelligitSshHost/", "group": "navigation@1"},
+                {"command": "intelligit.ssh.edit", "when": "view == intelligit.sshHosts && viewItem =~ /^intelligitSshHost/", "group": "host@1"},
+                {"command": "intelligit.ssh.remove", "when": "view == intelligit.sshHosts && viewItem =~ /^intelligitSshHost/", "group": "host@2"},
+                {"command": "intelligit.ssh.upload", "when": "view == intelligit.sshFiles && viewItem == intelligitSshDirectory", "group": "inline"},
+                {"command": "intelligit.ssh.download", "when": "view == intelligit.sshFiles && viewItem == intelligitSshFile", "group": "inline"},
+                {"command": "intelligit.ssh.upload", "when": "view == intelligit.sshFiles && viewItem == intelligitSshDirectory", "group": "navigation"},
+                {"command": "intelligit.ssh.download", "when": "view == intelligit.sshFiles && viewItem == intelligitSshFile", "group": "navigation"},
                 {
                     "command": "intelligit.conflictAcceptYours",
                     "when": "view == intelligit.mergeConflicts && viewItem == intelligit.conflictFile",
@@ -781,6 +831,14 @@
         "configuration": {
             "title": "IntelliGit",
             "properties": {
+                "intelligit.ssh.hosts": {
+                    "type": "array", "scope": "application", "default": [],
+                    "description": "同步的 SSH 主机清单。系统 OpenSSH 使用本机密钥和 agent。主机别名也可供 Remote - SSH 使用。",
+                    "items": { "type": "object", "additionalProperties": false, "required": ["name", "target", "group"],
+                        "properties": { "name": { "type": "string" }, "target": { "type": "string" }, "group": { "type": "string" },
+                            "auth": { "enum": ["password"] }, "localPasswordId": { "type": "string" },
+                            "encryptedPassword": { "type": "string", "pattern": "^v1[.]" } } }
+                },
                 "intelligit.todo.highlight": { "type": "boolean", "default": true, "description": "Highlight TODO and FIXME comments in source files." },
                 "intelligit.symbolInsights.enabled": {
                     "type": "boolean",
@@ -879,6 +937,7 @@
         "@shikijs/themes": "4.3.1",
         "@types/node": "^20.11.0",
         "@types/react": "^18.2.48",
+        "@types/ssh2": "^1.15.5",
         "@types/react-dom": "^18.2.18",
         "@types/vscode": "^1.96.0",
         "@typescript-eslint/eslint-plugin": "^7.0.0",
@@ -903,6 +962,7 @@
     },
     "dependencies": {
         "jsonc-parser": "^3.3.1",
-        "simple-git": "^3.32.3"
+        "simple-git": "^3.32.3",
+        "ssh2": "^1.17.0"
     }
 }
