@@ -153,7 +153,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const repositoryService = new RepositoryContextService(
         () => vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [],
     );
-    await repositoryService.initialize();
+    const discoverNested = await repositoryService.initialize();
     const symbolInsights = new SymbolInsightsProvider(
         (uri) => repositoryService.getRepositoryForUri(uri),
         async (document) => {
@@ -2240,6 +2240,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     refreshService.refreshMergeConflicts().catch((err) => {
         console.error("Initial merge conflicts refresh failed:", err);
     });
+
+    if (discoverNested) {
+        const initialRoots = new Set(repositoryService.listRepositories().map(entry => entry.root));
+        void repositoryService.refreshRepositories().then(async () => {
+            const roots = repositoryService.listRepositories().map(entry => entry.root);
+            if (roots.length === initialRoots.size && roots.every(root => initialRoots.has(root))) return;
+            if (getCurrentRepository()?.root === initialRepository?.root &&
+                await repositoryService.followActiveEditor(vscode.window.activeTextEditor)) {
+                await applyCurrentRepositoryContext({ resetGraph: true });
+            } else {
+                refreshService.updateRepositoryRoots(roots);
+                await Promise.all([commitGraph.refresh(), commitPanel.refresh()]);
+            }
+        }).catch(error => console.error("Nested Git repository discovery failed:", error));
+    }
 
     // --- Auto-refresh on file changes ---
 

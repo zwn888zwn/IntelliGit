@@ -9,6 +9,7 @@ interface WebviewShellOptions {
     styleFiles?: string[];
     title: string;
     backgroundVar?: string;
+    loadingLabel?: string;
 }
 
 export function buildWebviewShellHtml({
@@ -17,6 +18,7 @@ export function buildWebviewShellHtml({
     scriptFile,
     styleFiles = [],
     title,
+    loadingLabel,
     backgroundVar = "var(--vscode-editor-background)",
 }: WebviewShellOptions): string {
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", scriptFile));
@@ -45,11 +47,22 @@ export function buildWebviewShellHtml({
             color: var(--vscode-foreground);
             background: ${backgroundVar};
         }
+        ${loadingLabel ? `
+        .intelligit-initial-loading {
+            position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+            gap: 8px; color: var(--vscode-descriptionForeground); pointer-events: none;
+        }
+        .intelligit-initial-loading::before {
+            content: ""; width: 12px; height: 12px; border: 2px solid currentColor;
+            border-right-color: transparent; border-radius: 50%; animation: intelligit-loading-turn 0.9s linear infinite;
+        }
+        @keyframes intelligit-loading-turn { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .intelligit-initial-loading::before { animation: none; } }` : ""}
     </style>
 ${styleLinks ? `${styleLinks}\n` : ""}
 </head>
 <body>
-    <div id="root"></div>
+    <div id="root">${loadingLabel ? `<div class="intelligit-initial-loading" role="status">${loadingLabel.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</div>` : ""}</div>
     <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

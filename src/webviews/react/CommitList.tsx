@@ -1,3 +1,4 @@
+import { COMMIT_HISTORY_LOADING } from "../../utils/constants";
 import { TooltipSurface, useTooltipDelay } from "./shared/TooltipSurface";
 // Renders the commit graph canvas alongside a scrollable commit list.
 // Layout: [Graph lanes] [Commit message + inline ref badges] [Author] [Date] [Hash].
@@ -49,11 +50,12 @@ function commitGraphKey(repoRoot: string, hash: string): string {
 }
 
 interface Props {
+    initialHistoryPending?: boolean;
     commits: Commit[];
     pipelineStatuses?: Record<string, PipelineStatus | undefined>;
     onPipelineCommitsChange?: (commits: Array<{ repoRoot: string; hash: string }>) => void;
     repositories: RepositoryContextInfo[];
-    repository: RepositoryContextInfo | null;
+    repository: RepositoryContextInfo | null | undefined;
     selectedHash: string | null;
     currentCommitRefs?: Array<{ repoRoot: string; hash: string }>;
     revealHash?: string | null;
@@ -76,6 +78,7 @@ interface Props {
 }
 
 export function CommitList({
+    initialHistoryPending = false,
     commits,
     pipelineStatuses,
     onPipelineCommitsChange,
@@ -470,7 +473,7 @@ export function CommitList({
                         <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{projectLabel}</span>
                         <LuChevronDown size={12} style={{ flexShrink: 0 }} />
                     </button>
-                ) : showRepositoryScope && (
+                ) : showRepositoryScope && repository !== undefined && (
                     <span
                         style={{ ...BRANCH_SCOPE_STYLE, maxWidth: hasRepositoryRail ? 240 : 160, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--vscode-foreground)" }}
                         title={
@@ -583,6 +586,9 @@ export function CommitList({
             </div>
 
             <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+                {initialHistoryPending && repository !== null && (
+                    <div className="intelligit-initial-loading" role="status">{COMMIT_HISTORY_LOADING}</div>
+                )}
                 <div
                     ref={viewportRef}
                     data-testid="commit-list-viewport"
@@ -651,7 +657,7 @@ export function CommitList({
                             </div>
                         )}
 
-                        {!repository && orderedCommits.length === 0 && (
+                        {repository === null && orderedCommits.length === 0 && (
                             <div
                                 style={{
                                     ...LOADING_MORE_STYLE,

@@ -31,6 +31,7 @@ import type {
 import { getErrorMessage } from "../utils/errors";
 import { IconThemeService } from "./shared";
 import { registerThemeChangeListeners, disposeAll } from "./shared/themeListeners";
+import { COMMIT_HISTORY_LOADING } from "../utils/constants";
 import { buildWebviewShellHtml } from "./webviewHtml";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
 import { parseWorktreeListPorcelain } from "../services/worktreeService";
@@ -57,7 +58,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     private historyDialogId = 0;
     private resolveHistoryDialog?: (message?: string) => void;
     private readonly PAGE_SIZE = 500;
-    private repository: RepositoryContextInfo | null = null;
+    private repository?: RepositoryContextInfo | null;
 
     private branches: Branch[] = [];
     private branchSnapshotsByRoot: Record<string, Branch[]> = {};
@@ -236,6 +237,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                     case "ready":
                         this.closeHistoryDialog();
                         this.webviewReady = true;
+                        if (this.repository !== undefined) {
+                            this.postToWebview({ type: "setRepositoryContext", repository: this.repository });
+                        }
                         await this.iconTheme.initIconThemeData();
                         await this.sendBranches();
                         this.postToWebview({ type: "setSelectedBranch", branch: this.currentBranch });
@@ -667,7 +671,6 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         this.postToWebview({ type: "setRepositoryBranches", branchesByRoot });
         this.postToWebview({ type: "setRepositoryTags", tagsByRoot });
         this.postToWebview({ type: "setRepositoryWorktrees", worktreesByRoot });
-        this.postToWebview({ type: "setRepositoryContext", repository: this.repository });
         this.postToWebview({
             type: "setBranches",
             branches: this.branches,
@@ -1162,6 +1165,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
             webview,
             scriptFile: "webview-commitgraph.js",
             title: "Commit Graph",
+            loadingLabel: COMMIT_HISTORY_LOADING,
             backgroundVar: "var(--vscode-editor-background)",
         });
     }

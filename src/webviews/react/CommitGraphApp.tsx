@@ -117,6 +117,7 @@ function App(): React.ReactElement {
         observer.observe(panel);
         return () => observer.disconnect();
     }, []);
+    const [initialHistoryPending, setInitialHistoryPending] = useState(true);
     const [commits, setCommits] = useState<Commit[]>([]);
     const [pipelineStatuses, setPipelineStatuses] = useState<Record<string, PipelineStatus | undefined>>({});
     const handlePipelineCommitsChange = useCallback((commits: Array<{ repoRoot: string; hash: string }>) => {
@@ -128,7 +129,7 @@ function App(): React.ReactElement {
     const [repositoryWorktrees, setRepositoryWorktrees] = useState<Record<string, GitWorktree[]>>({});
     const [historyRoots, setHistoryRoots] = useState<string[] | null>(null);
     const [repositories, setRepositories] = useState<RepositoryContextInfo[]>([]);
-    const [repository, setRepository] = useState<RepositoryContextInfo | null>(null);
+    const [repository, setRepository] = useState<RepositoryContextInfo | null>();
     const [selectedHash, setSelectedHash] = useState<string | null>(null);
     const [revealHash, setRevealHash] = useState<string | null>(null);
     const [scrollToTopSignal, setScrollToTopSignal] = useState(0);
@@ -251,8 +252,6 @@ function App(): React.ReactElement {
     );
 
     useEffect(() => {
-        vscode.postMessage({ type: "ready" });
-
         const handler = (event: MessageEvent<CommitGraphInbound>) => {
             const data = event.data;
             switch (data.type) {
@@ -273,6 +272,7 @@ function App(): React.ReactElement {
                     break;
                 }
                 case "loadCommits":
+                    setInitialHistoryPending(false);
                     loadingMore.current = false;
                     if (data.append) {
                         setCommits((prev) => [...prev, ...data.commits]);
@@ -423,6 +423,7 @@ function App(): React.ReactElement {
                     setRevealHash(data.hash);
                     break;
                 case "loadError":
+                    setInitialHistoryPending(false);
                     preserveSelectedBranchOnReveal.current = false;
                     if (!loadingMore.current) {
                         setCommits([]);
@@ -438,6 +439,7 @@ function App(): React.ReactElement {
         };
 
         window.addEventListener("message", handler);
+        vscode.postMessage({ type: "ready" });
         return () => window.removeEventListener("message", handler);
     }, [findCommitByHash]);
 
@@ -591,7 +593,7 @@ function App(): React.ReactElement {
                         repositoryTags={repositoryTags}
                         repositoryWorktrees={repositoryWorktrees}
                         repositories={repositories}
-                        repository={repository}
+                        repository={repository ?? null}
                         selectedBranch={selectedBranch}
                         openPopupRequest={branchPopupRequest}
                         worktreeDialog={worktreeDialog}
@@ -639,6 +641,7 @@ function App(): React.ReactElement {
                 >
                     <div style={{ flex: 1, overflow: "hidden", minWidth: 0, minHeight: 0 }}>
                         <CommitList
+                            initialHistoryPending={initialHistoryPending}
                             commits={commits}
                             pipelineStatuses={pipelineStatuses}
                             onPipelineCommitsChange={handlePipelineCommitsChange}

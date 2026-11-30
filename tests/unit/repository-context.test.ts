@@ -3,6 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { isPathInsideRepository, RepositoryContextService } from "../../src/services/RepositoryContextService";
 
 vi.mock("fs/promises", () => ({ readdir: vi.fn() }));
+vi.mock("../../src/git/discoveryIgnore", () => ({
+    DiscoveryIgnore: class {
+        async workspaceScope(root: string) { return { root }; }
+        async filter(_scope: unknown, dirs: string[]) { return dirs; }
+        async dispose() {}
+    },
+}));
 vi.mock("../../src/git/executor", () => ({ GitExecutor: class {} }));
 vi.mock("../../src/git/operations", () => ({
     GitOps: class {
@@ -44,7 +51,7 @@ describe("RepositoryContextService path matching", () => {
         });
 
         const service = new RepositoryContextService(() => folders);
-        await service.initialize();
+        await service.refreshRepositories();
         expect(new Set(service.listRepositories().map(repo => repo.root))).toEqual(
             new Set([server, client, client + "/nested", rpc]),
         );
@@ -70,7 +77,7 @@ describe("RepositoryContextService path matching", () => {
             (folders.get(String(dir)) ?? []).map(name => ({ name, isDirectory: () => true })) as never,
         );
         const service = new RepositoryContextService(() => [project, src]);
-        await service.initialize();
+        await service.refreshRepositories();
         expect(service.listRepositories().map(repo => repo.root)).toEqual([project]);
         expect(service.getRepositoryForUri({ scheme: "file", fsPath: src + "/mathPublic/const.go" } as never)?.root).toBe(project);
         expect(vi.mocked(fs.readdir).mock.calls.filter(([dir]) => dir === src)).toHaveLength(1);
@@ -110,7 +117,7 @@ describe("RepositoryContextService path matching", () => {
         });
 
         const service = new RepositoryContextService(() => ["/workspace"]);
-        await service.initialize();
+        await service.refreshRepositories();
 
         expect(service.listRepositories().map((entry) => entry.root)).toEqual(
             [...repoNames.map((name) => `/workspace/${name}`), "/workspace/repo-0/nested"]

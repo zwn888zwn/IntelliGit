@@ -319,9 +319,11 @@ describe("core utilities", () => {
             webview,
             scriptFile: "webview-commitgraph.js",
             title: "Commit Graph",
+            loadingLabel: "Loading commit history…",
             backgroundVar: "#123",
         });
 
+        expect(html).toContain('role="status">Loading commit history…</div>');
         expect(html).toContain("<title>Commit Graph</title>");
         expect(html).toContain("Content-Security-Policy");
         expect(html).toContain("script-src 'nonce-");

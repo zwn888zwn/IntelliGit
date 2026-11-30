@@ -548,6 +548,32 @@ describe("CommitPanelApp integration", () => {
 });
 
 describe("CommitGraphApp integration", () => {
+    it("shows the missing repository message only after receiving an explicit empty context", async () => {
+        vi.resetModules();
+        installVsCodeMock();
+        createRootHost();
+        await import("../../src/webviews/react/CommitGraphApp");
+        await flush();
+        const loading = () => document.querySelector(".intelligit-initial-loading")?.textContent;
+        expect(loading()).toBe("Loading commit history…");
+        const empty = "No git repository found in this workspace.";
+        expect(document.body.textContent).not.toContain(empty);
+        expect(document.body.textContent).not.toContain("No repository");
+        const context = (repository: {name: string; root: string} | null) => act(() => {
+            window.dispatchEvent(new MessageEvent("message", {data: {type: "setRepositoryContext", repository}}));
+        });
+        context({name: "socratic-diagram-tools", root: "/repo"});
+        expect(document.body.textContent).toContain("socratic-diagram-tools");
+        expect(document.body.textContent).not.toContain(empty);
+        expect(loading()).toBe("Loading commit history…");
+        act(() => window.dispatchEvent(new MessageEvent("message", {data: {
+            type: "loadCommits", commits: [], append: false, hasMore: false, unpushedHashes: [],
+        }})));
+        expect(loading()).toBeUndefined();
+        context(null);
+        expect(document.body.textContent).toContain(empty);
+    });
+
     it.each(["squash", "reword"])("previews %s and sends edits only after confirmation", async operation => {
         vi.resetModules();
         const api = installVsCodeMock();

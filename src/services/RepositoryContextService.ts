@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import * as vscode from "vscode";
+import { DiscoveryIgnore, type IgnoreScope } from "../git/discoveryIgnore";
 import { GitExecutor } from "../git/executor";
 import { GitOps } from "../git/operations";
 import type { RepositoryContextInfo } from "../types";
@@ -46,14 +47,22 @@ export class RepositoryContextService {
 
     constructor(private readonly getWorkspaceRoots: () => string[]) {}
 
-    async initialize(): Promise<void> {
+    // Explicit repository roots can populate the views before nested discovery finishes.
+    async initialize(): Promise<boolean> {
+        if (await this.refreshRepositories(true)) return true;
         await this.refreshRepositories();
+        return false;
     }
 
-    async refreshRepositories(): Promise<RepositoryEntry | null> {
+    async refreshRepositories(explicitRootsOnly = false): Promise<RepositoryEntry | null> {
         const version = ++this.refreshVersion;
         const workspaceRoots = this.getWorkspaceRoots();
-        const discoveredRoots = await discoverGitRepositories(workspaceRoots);
+        const discoveredRoots = explicitRootsOnly
+            ? (await Promise.all([...new Set(workspaceRoots.map(root => path.resolve(root)))].map(async root => {
+                const marker = await fs.stat(path.join(root, ".git")).catch(() => undefined);
+                return marker?.isDirectory() || marker?.isFile() ? root : null;
+            }))).filter((root): root is string => root !== null)
+            : await discoverGitRepositories(workspaceRoots);
 
         const nextRepositories = new Map<string, RepositoryEntry>();
         for (const root of discoveredRoots) {
@@ -186,32 +195,53 @@ export function createRepositoryScopedExecutor(service: RepositoryContextService
 async function discoverGitRepositories(workspaceRoots: string[]): Promise<string[]> {
     const results: string[] = [];
     const roots = new Set(workspaceRoots.map(root => path.resolve(root)));
-    const pending = [...roots];
-    // Limit filesystem concurrency while still discovering nested repositories.
-    while (pending.length > 0) {
-        const batch = pending.splice(0, 32);
-        await Promise.all(batch.map(walk));
-    }
-    return results;
-
-    async function walk(dir: string): Promise<void> {
-        let entries;
-        try {
-            entries = await fs.readdir(dir, { withFileTypes: true, encoding: "utf8" });
-        } catch {
-            return;
+    const ignore = new DiscoveryIgnore();
+    type Directory = { dir: string; scope?: IgnoreScope };
+    const pending: Directory[] = [...roots].map(dir => ({ dir }));
+    try {
+        while (pending.length > 0) {
+            const children = new Map<IgnoreScope, string[]>();
+            await Promise.all(pending.splice(0, 32).map(async ({ dir, scope }) => {
+                let entries;
+                try {
+                    entries = await fs.readdir(dir, { withFileTypes: true, encoding: "utf8" });
+                } catch {
+                    return;
+                }
+                if (entries.some(entry => entry.name === ".git")) {
+                    results.push(dir);
+                    scope = undefined; // A nested worktree has its own ignore rules.
+                }
+                const candidates = entries
+                    .filter(entry => entry.isDirectory() && !IGNORED_DIRECTORY_NAMES.has(entry.name))
+                    .map(entry => path.join(dir, entry.name))
+                    .filter(child => !roots.has(child));
+                if (candidates.length === 0) return;
+                try {
+                    scope ??= await ignore.workspaceScope(dir);
+                } catch (error) {
+                    console.warn("Cannot read Git ignore rules for", dir, error);
+                    return;
+                }
+                const group = children.get(scope);
+                if (group) {
+                    for (const child of candidates) group.push(child);
+                } else {
+                    children.set(scope, candidates);
+                }
+            }));
+            await Promise.all([...children].map(async ([scope, dirs]) => {
+                try {
+                    for (const dir of await ignore.filter(scope, dirs)) pending.push({ dir, scope });
+                } catch (error) {
+                    // A worktree can be removed during discovery. Keep other roots available.
+                    console.warn("Cannot check Git ignore rules for", scope.root, error);
+                }
+            }));
         }
-
-        if (entries.some((entry) => entry.name === ".git")) {
-            results.push(dir);
-        }
-
-        for (const entry of entries) {
-            if (!entry.isDirectory()) continue;
-            if (IGNORED_DIRECTORY_NAMES.has(entry.name)) continue;
-            const child = path.join(dir, entry.name);
-            if (!roots.has(child)) pending.push(child);
-        }
+        return results;
+    } finally {
+        await ignore.dispose();
     }
 }
 

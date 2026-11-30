@@ -1,5 +1,7 @@
 // Shared constants used across extension host and webview code.
 
+export const COMMIT_HISTORY_LOADING = "Loading commit history…";
+
 /**
  * System UI font stack matching native VS Code tree views.
  * Use this for all UI text; use `var(--vscode-editor-font-family)` only for
