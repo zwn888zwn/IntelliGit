@@ -16,12 +16,10 @@ export interface WorktreeAddArgsInput {
     targetPath: string;
     fromBranch: string;
     newBranchName?: string;
+    track?: boolean;
 }
 
-export interface RemoteBranchTarget {
-    remote: string;
-    remoteBranch: string;
-}
+export { resolveRemoteBranchTarget } from "../utils/worktreeBranch";
 
 const WORKTREE_LOCAL_PATHS = [".envrc", ".vscode"] as const;
 
@@ -226,13 +224,14 @@ export function buildWorktreeAddArgs({
     targetPath,
     fromBranch,
     newBranchName,
+    track,
 }: WorktreeAddArgsInput): string[] {
     const trimmedNewBranchName = newBranchName?.trim();
     if (trimmedNewBranchName) {
         if (!isValidBranchName(trimmedNewBranchName)) {
             throw new Error(`Invalid branch name '${trimmedNewBranchName}'.`);
         }
-        return ["worktree", "add", "-b", trimmedNewBranchName, targetPath, fromBranch];
+        return ["worktree", "add", ...(track ? ["--track"] : []), "-b", trimmedNewBranchName, targetPath, fromBranch];
     }
     return ["worktree", "add", targetPath, fromBranch];
 }
@@ -305,18 +304,6 @@ export function findWorktreeForBranch(
 
 export function isCurrentWorktreePath(repoRoot: string, worktreePath: string): boolean {
     return normalizePath(repoRoot) === normalizePath(worktreePath);
-}
-
-export function resolveRemoteBranchTarget(branch: Branch): RemoteBranchTarget | null {
-    if (!branch.isRemote) return null;
-    const remote = branch.remote || branch.name.split("/")[0];
-    if (!remote) return null;
-    const prefix = `${remote}/`;
-    const remoteBranch = branch.name.startsWith(prefix)
-        ? branch.name.slice(prefix.length)
-        : branch.name.split("/").slice(1).join("/");
-    if (!remoteBranch) return null;
-    return { remote, remoteBranch };
 }
 
 function normalizeWorktreeBranchRef(ref: string): string {

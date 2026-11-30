@@ -1,3 +1,4 @@
+import { defaultWorktreeCheckout } from "./utils/worktreeBranch";
 import { registerJsonPreview } from "./views/JsonPreviewPanel";
 import { showSelectionHistory } from "./services/selectionHistory";
 // Extension entry point. Registers coordinated IntelliGit webviews:
@@ -76,7 +77,6 @@ import {
     getDefaultWorktreeLocation,
     getDefaultWorktreeProjectName,
     getWorktreeWorkspacePath,
-    isLocalBranchCheckedOut,
     isCurrentWorktreePath,
     parseWorktreeListPorcelain,
     resolveAndValidateWorktreeTarget,
@@ -1282,34 +1282,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const worktrees = parseWorktreeListPorcelain(
             await repository.executor.run(["worktree", "list", "--porcelain"]),
         );
-        if (!payload.createBranch && isLocalBranchCheckedOut(branch, worktrees)) {
-            throw new Error(
-                `Local branch '${branch.name}' is already checked out. Enable New branch to create a worktree.`,
-            );
-        }
+        const checkout = newBranchName ? undefined : defaultWorktreeCheckout(branch, branches, worktrees);
+        if (checkout?.error) throw new Error(checkout.error);
 
         const warnings: string[] = [];
         const remoteTarget = resolveRemoteBranchTarget(branch);
         await runWithNotificationProgress(`Creating worktree ${payload.projectName.trim()}...`, async () => {
+            let base = branch.name;
             if (remoteTarget) {
+                const trackingRef = `refs/remotes/${remoteTarget.remote}/${remoteTarget.remoteBranch}`;
                 await repository.executor.run([
-                    "fetch",
-                    remoteTarget.remote,
-                    remoteTarget.remoteBranch,
-                    "--recurse-submodules=no",
-                    "--progress",
-                    "--prune",
+                    "fetch", "--recurse-submodules=no", "--progress", "--", remoteTarget.remote,
+                    `+refs/heads/${remoteTarget.remoteBranch}:${trackingRef}`,
                 ]);
+                base = trackingRef;
             }
-            const base = branch.name === "master" && !branch.isRemote
-                ? await syncWorktreeMaster(repository.executor, worktrees) : branch.name;
-            await repository.executor.run(
-                buildWorktreeAddArgs({
-                    targetPath,
-                    fromBranch: newBranchName ? base : branch.name,
-                    newBranchName,
-                }),
-            );
+            if ((!branch.isRemote && branch.name === "master") ||
+                (remoteTarget && checkout?.name === "master" && !checkout.createTrackingBranch)) {
+                base = await syncWorktreeMaster(repository.executor, worktrees);
+            }
+            await repository.executor.run(buildWorktreeAddArgs({
+                targetPath,
+                fromBranch: checkout && !checkout.createTrackingBranch ? checkout.name : base,
+                newBranchName: checkout?.createTrackingBranch ? checkout.name : newBranchName,
+                track: checkout?.createTrackingBranch,
+            }));
         });
 
         try {

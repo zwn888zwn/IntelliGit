@@ -1,3 +1,4 @@
+import { defaultWorktreeCheckout } from "../../src/utils/worktreeBranch";
 import { execFileSync } from "child_process";
 import { GitExecutor } from "../../src/git/executor";
 import * as fs from "fs/promises";
@@ -64,6 +65,32 @@ describe("worktreeService", () => {
         } finally {
             await fs.rm(tmp, { recursive: true, force: true });
         }
+    });
+
+    it("attaches a remote worktree to a tracking branch even with auto tracking disabled", async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-track-"));
+        const source = path.join(dir, "source"), repo = path.join(dir, "clone"), target = path.join(dir, "tree");
+        const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+            "-c", "user.name=Fixture", "-c", "user.email=test@example.test", "-c", "commit.gpgSign=false",
+            ...args,
+        ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+        try {
+            git(dir, "init", "-b", "main", source);
+            git(source, "commit", "--allow-empty", "-m", "test(worktree): ✅ Create fixture");
+            git(source, "branch", "feature/demo");
+            git(dir, "clone", source, repo);
+            git(repo, "config", "branch.autoSetupMerge", "false");
+            const remote = branch({name: "origin/feature/demo", isRemote: true, remote: "origin"});
+            const checkout = defaultWorktreeCheckout(remote, [remote], []);
+            git(repo, ...buildWorktreeAddArgs({ targetPath: target, fromBranch: "refs/remotes/" + remote.name,
+                newBranchName: checkout.name, track: checkout.createTrackingBranch }));
+            expect(git(target, "symbolic-ref", "--short", "HEAD")).toBe("feature/demo");
+            expect(git(target, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(remote.name);
+            const local = branch({name: "feature/demo", upstream: remote.name});
+            expect(defaultWorktreeCheckout(remote, [local, remote], [])).toMatchObject({createTrackingBranch: false, error: undefined});
+            expect(defaultWorktreeCheckout(remote, [local, remote], parseWorktreeListPorcelain(git(repo, "worktree", "list", "--porcelain"))).error).toContain("already checked out");
+            expect(defaultWorktreeCheckout(remote, [{...local, upstream: "other/feature/demo"}], []).error).toContain("does not track");
+        } finally { await fs.rm(dir, { recursive: true, force: true }); }
     });
 
     it("builds IDEA-style default location and project names", () => {

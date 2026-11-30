@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { Branch, GitWorktree, RepositoryContextInfo } from "../../../../types";
+import { defaultWorktreeCheckout } from "../../../../utils/worktreeBranch";
 import { SYSTEM_FONT_STACK } from "../../../../utils/constants";
 import type { CreateWorktreePayload } from "../../commitGraphTypes";
 
@@ -123,10 +124,6 @@ export function NewWorktreeDialog({
         selectedBranchName,
     ]);
 
-    const localBranchCheckedOut =
-        selectedBranch !== null &&
-        !selectedBranch.isRemote &&
-        worktrees.some((worktree) => worktree.branch === selectedBranch.name);
     const branchSelectionError = selectedBranch ? null : "Select an existing branch.";
     const newBranchAlreadyExists =
         createBranch &&
@@ -141,16 +138,16 @@ export function NewWorktreeDialog({
               : null;
     const projectNameError = validateProjectName(projectName);
     const locationError = location.trim() ? null : "Location is required.";
-    const mustCreateBranchError =
-        localBranchCheckedOut && !createBranch
-            ? "This local branch is already checked out. Enable New branch to create a worktree."
+    const checkout =
+        selectedBranch && !createBranch
+            ? defaultWorktreeCheckout(selectedBranch, selectableBranches, worktrees)
             : null;
     const validationMessage =
         branchSelectionError ||
         branchNameError ||
         projectNameError ||
         locationError ||
-        mustCreateBranchError ||
+        checkout?.error ||
         (!createErrorDismissed ? createError?.message : null);
     const canCreate = !validationMessage && !isCreating;
     const targetPath = joinPath(location.trim(), projectName.trim());
@@ -288,7 +285,7 @@ export function NewWorktreeDialog({
                             style={CHECKBOX_STYLE}
                         />
                         <input
-                            value={newBranchName}
+                            value={createBranch ? newBranchName : selectedBranch?.isRemote ? checkout?.name ?? "" : ""}
                             onChange={(event) => {
                                 setNewBranchName(event.target.value);
                                 setCreateErrorDismissed(true);

@@ -2384,7 +2384,7 @@ describe("extension integration", () => {
         ]);
     });
 
-    it("fetches a selected remote branch before creating its worktree", async () => {
+    it.each([true, false])("creates a local worktree from a remote ref (custom name: %s)", async createBranch => {
         const { activate } = await import("../../src/extension");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
@@ -2396,8 +2396,8 @@ describe("extension integration", () => {
         const target = path.join(parent, "repo-a-remote-main");
         await latestCommitGraphProvider!.emitCreateWorktree({
             repoRoot: "/repo-a",
-            branchName: "origin/main",
-            createBranch: true,
+            branchName: "origin/feature-remote",
+            createBranch,
             newBranchName: "remote/main-worktree",
             projectName: "repo-a-remote-main",
             location: parent,
@@ -2406,19 +2406,18 @@ describe("extension integration", () => {
 
         expect(executorRun).toHaveBeenCalledWith([
             "fetch",
-            "origin",
-            "main",
             "--recurse-submodules=no",
             "--progress",
-            "--prune",
+            "--", "origin", "+refs/heads/feature-remote:refs/remotes/origin/feature-remote",
         ]);
         expect(executorRun).toHaveBeenCalledWith([
             "worktree",
             "add",
+            ...(createBranch ? [] : ["--track"]),
             "-b",
-            "remote/main-worktree",
+            createBranch ? "remote/main-worktree" : "feature-remote",
             target,
-            "origin/main",
+            "refs/remotes/origin/feature-remote",
         ]);
     });
 

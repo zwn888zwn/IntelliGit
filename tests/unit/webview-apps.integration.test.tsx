@@ -910,7 +910,7 @@ describe("CommitGraphApp integration", () => {
         await flush();
 
         expect(document.body.textContent).toContain("New Worktree");
-        expect(document.body.textContent).toContain("This local branch is already checked out");
+        expect(document.body.textContent).toContain("Local branch 'main' is already checked out at /repo");
         const createButton = Array.from(document.querySelectorAll("button")).find((button) =>
             button.textContent?.includes("Create Worktree"),
         ) as HTMLButtonElement;
@@ -920,6 +920,10 @@ describe("CommitGraphApp integration", () => {
             'input[aria-label="From branch"]',
         ) as HTMLInputElement;
         expect(fromBranch.getAttribute("role")).toBe("combobox");
+        fireInput(fromBranch, "origin/main");
+        await flush();
+        expect((document.querySelector('input[aria-label="New branch name"]') as HTMLInputElement).value).toBe("main");
+        expect(createButton.disabled).toBe(true);
         fireInput(fromBranch, "feature");
         await flush();
         expect(document.body.textContent).toContain("Select an existing branch");
