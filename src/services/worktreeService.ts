@@ -242,6 +242,33 @@ export function buildWorktreeRemoveArgs(targetPath: string): string[] {
     return ["worktree", "remove", trimmedTargetPath];
 }
 
+/** Called only after Git confirms the worktree is no longer registered. */
+export async function cleanupRemovedWorktreeDirectory(directory: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            await fs.rmdir(directory);
+            return;
+        } catch (error) {
+            if (isNodeError(error) && error.code === "ENOENT") return;
+            if (!isNodeError(error) || !["ENOTEMPTY", "EEXIST"].includes(error.code ?? "") || attempt === 2) throw error;
+        }
+
+        // Finder may write its metadata again while Git is removing the directory.
+        // Never recurse into leftovers or follow a replaced directory symlink.
+        try {
+            if (!(await fs.lstat(directory)).isDirectory()) throw new Error("The path is no longer a directory.");
+            const entries = await fs.readdir(directory, { withFileTypes: true });
+            if (entries.length === 0) continue;
+            if (entries.length !== 1 || entries[0].name !== ".DS_Store" || !entries[0].isFile()) {
+                throw new Error("Other entries remain and were kept.");
+            }
+            await fs.unlink(path.join(directory, ".DS_Store"));
+        } catch (error) {
+            if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+        }
+    }
+}
+
 export function parseWorktreeListPorcelain(output: string): GitWorktree[] {
     const entries: GitWorktree[] = [];
     let current: GitWorktree | null = null;

@@ -70,6 +70,7 @@ import {
     syncWorktreeMaster,
     buildWorktreeAddArgs,
     buildWorktreeRemoveArgs,
+    cleanupRemovedWorktreeDirectory,
     copyWorktreeLocalFiles,
     copyWorktreeWorkspaceFile,
     findWorktreeWorkspacePath,
@@ -1136,32 +1137,53 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 throw new Error("The current worktree cannot be deleted from this window.");
             }
 
+            const remove = (force: boolean) => runWithNotificationProgress(
+                `Deleting worktree ${path.basename(worktree.path)}...`,
+                () => repository.executor.run(force
+                    ? ["worktree", "remove", "--force", worktree.path]
+                    : buildWorktreeRemoveArgs(worktree.path)),
+            );
+            let removalError: unknown;
             try {
-                await runWithNotificationProgress(`Deleting worktree ${path.basename(worktree.path)}...`, async () => {
-                    await repository.executor.run(buildWorktreeRemoveArgs(worktree.path));
-                });
+                await remove(false);
             } catch (error) {
-                if (!/contains modified or untracked files, use --force to delete it/i.test(getErrorMessage(error))) {
-                    throw error;
+                removalError = error;
+                if (/contains modified or untracked files, use --force to delete it/i.test(getErrorMessage(error))) {
+                    const choice = await vscode.window.showWarningMessage(
+                        `Worktree ${path.basename(worktree.path)} has modified or untracked files.`,
+                        {
+                            modal: true,
+                            detail: `Force deleting ${worktree.path} permanently discards its local changes and untracked files.`,
+                        },
+                        "Force Delete Worktree",
+                    );
+                    if (choice !== "Force Delete Worktree") {
+                        commitGraph.setWorktreeDeleteResult({
+                            success: false,
+                            message: "Deletion canceled. Worktree and local files were kept.",
+                        });
+                        return;
+                    }
+                    try {
+                        await remove(true);
+                        removalError = undefined;
+                    } catch (forceError) {
+                        removalError = forceError;
+                    }
                 }
-                const choice = await vscode.window.showWarningMessage(
-                    `Worktree ${path.basename(worktree.path)} has modified or untracked files.`,
-                    {
-                        modal: true,
-                        detail: `Force deleting ${worktree.path} permanently discards its local changes and untracked files.`,
-                    },
-                    "Force Delete Worktree",
-                );
-                if (choice !== "Force Delete Worktree") {
-                    commitGraph.setWorktreeDeleteResult({
-                        success: false,
-                        message: "Deletion canceled. Worktree and local files were kept.",
-                    });
-                    return;
-                }
-                await runWithNotificationProgress(`Force deleting worktree ${path.basename(worktree.path)}...`, async () => {
-                    await repository.executor.run(["worktree", "remove", "--force", worktree.path]);
-                });
+            }
+            // Git may unregister the worktree even when its final rmdir fails.
+            const remaining = await refreshRepositoryWorktrees(repository).catch(error => {
+                throw removalError ?? error;
+            });
+            if (findWorktreeByPath(remaining, worktree.path)) {
+                throw removalError ?? new Error(`Worktree is still registered: ${worktree.path}`);
+            }
+            let cleanupWarning: string | undefined;
+            try {
+                await cleanupRemovedWorktreeDirectory(worktree.path);
+            } catch (error) {
+                cleanupWarning = `Worktree unregistered; directory kept at ${worktree.path}: ${getErrorMessage(error)}`;
             }
             const workspacePath = getWorktreeWorkspacePath(worktree.path);
             try {
@@ -1174,8 +1196,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 }
             }
             commitGraph.setWorktreeDeleteResult({ success: true, path: worktree.path });
-            await refreshRepositoryWorktrees(repository);
-            vscode.window.showInformationMessage(`Deleted worktree at ${worktree.path}.`);
+            if (cleanupWarning) vscode.window.showWarningMessage(cleanupWarning);
+            else vscode.window.showInformationMessage(`Deleted worktree at ${worktree.path}.`);
         } catch (error) {
             const message = getErrorMessage(error);
             commitGraph.setWorktreeDeleteResult({ success: false, message });

@@ -2021,8 +2021,10 @@ describe("extension integration", () => {
             extensionUri: { fsPath: "/ext", path: "/ext" },
             subscriptions: [],
         } as unknown as MockExtensionContext;
+        let registered = true;
         executorRun.mockImplementation(async (args: string[]) => {
-            if (args[0] === "worktree" && args[1] === "list") {
+            if (args[0] === "worktree" && args[1] === "remove") registered = false;
+            if (registered && args[0] === "worktree" && args[1] === "list") {
                 return [
                     "worktree /repo-a",
                     "HEAD feed1234",
@@ -2055,7 +2057,7 @@ describe("extension integration", () => {
         });
     });
 
-    it.each(["success", "git failure", "cleanup failure", "dirty forced", "dirty canceled", "force failure", "locked failure"] as const)(
+    it.each(["success", "git failure", "cleanup failure", "dirty forced", "dirty canceled", "force failure", "locked failure", "Finder residue", "force residue", "other files", "empty residue", "replaced path"] as const)(
         "cleans up only the deleted worktree workspace: %s",
         async (outcome) => {
             const parent = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-workspace-delete-"));
@@ -2070,8 +2072,19 @@ describe("extension integration", () => {
                 } else {
                     await fs.writeFile(workspacePath, workspaceContent);
                 }
+                const finderResidue = outcome === "Finder residue" || outcome === "force residue";
+                if (finderResidue || outcome === "other files" || outcome === "locked failure" || outcome === "empty residue") {
+                    await fs.mkdir(worktreePath);
+                    if (outcome !== "empty residue") await fs.writeFile(path.join(worktreePath, ".DS_Store"), "metadata");
+                    if (outcome === "other files") await fs.writeFile(path.join(worktreePath, "notes.txt"), "keep");
+                } else if (outcome === "replaced path") {
+                    await fs.mkdir(path.join(parent, "outside"));
+                    await fs.writeFile(path.join(parent, "outside/.DS_Store"), "keep");
+                    await fs.symlink(path.join(parent, "outside"), worktreePath, "dir");
+                }
+                let registered = true;
                 executorRun.mockImplementation(async (args: string[]) => {
-                    if (args[0] === "worktree" && args[1] === "list") {
+                    if (registered && args[0] === "worktree" && args[1] === "list") {
                         return [
                             "worktree /repo-a",
                             "HEAD feed1234",
@@ -2087,12 +2100,14 @@ describe("extension integration", () => {
                         expect(await fs.stat(workspacePath)).toBeDefined();
                         if (outcome === "git failure") throw new Error("Worktree is dirty");
                         if (outcome === "locked failure") throw new Error("Worktree is locked");
-                        if (outcome === "dirty forced" || outcome === "dirty canceled" || outcome === "force failure") {
+                        if (outcome === "dirty forced" || outcome === "dirty canceled" || outcome === "force failure" || outcome === "force residue") {
                             if (args[2] !== "--force") {
                                 throw new Error(`fatal: '${worktreePath}' contains modified or untracked files, use --force to delete it`);
                             }
                             if (outcome === "force failure") throw new Error("Force removal failed");
                         }
+                        registered = false;
+                        if (finderResidue) throw new Error("failed to delete: Directory not empty");
                     }
                     return defaultExecutorRunImpl(args);
                 });
@@ -2102,7 +2117,7 @@ describe("extension integration", () => {
                     subscriptions: [],
                 } as unknown as MockExtensionContext;
                 await activate(context);
-                if (outcome === "dirty forced" || outcome === "force failure") {
+                if (outcome === "dirty forced" || outcome === "force failure" || outcome === "force residue") {
                     showWarningMessage.mockResolvedValueOnce("Force Delete Worktree");
                 } else if (outcome === "dirty canceled") {
                     showWarningMessage.mockResolvedValueOnce(undefined);
@@ -2128,7 +2143,7 @@ describe("extension integration", () => {
                         success: true,
                         path: worktreePath,
                     });
-                    if (outcome === "success" || outcome === "dirty forced") {
+                    if (outcome !== "cleanup failure") {
                         await expect(fs.stat(workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
                     } else {
                         expect((await fs.stat(workspacePath)).isDirectory()).toBe(true);
@@ -2137,7 +2152,16 @@ describe("extension integration", () => {
                         );
                     }
                 }
-                if (outcome === "dirty forced" || outcome === "dirty canceled" || outcome === "force failure") {
+                if (finderResidue || outcome === "empty residue") {
+                    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({code: "ENOENT"});
+                } else if (outcome === "other files" || outcome === "replaced path") {
+                    const kept = outcome === "other files" ? path.join(worktreePath, "notes.txt") : path.join(parent, "outside/.DS_Store");
+                    expect(await fs.readFile(kept, "utf8")).toBe("keep");
+                    expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining(`directory kept at ${worktreePath}`));
+                } else if (outcome === "locked failure") {
+                    expect(await fs.readFile(path.join(worktreePath, ".DS_Store"), "utf8")).toBe("metadata");
+                }
+                if (outcome === "dirty forced" || outcome === "dirty canceled" || outcome === "force failure" || outcome === "force residue") {
                     expect(showWarningMessage).toHaveBeenCalledWith(
                         expect.stringContaining("has modified or untracked files"),
                         expect.objectContaining({ modal: true, detail: expect.stringContaining(worktreePath) }),
