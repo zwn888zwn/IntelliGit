@@ -2,7 +2,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { buildWebviewShellHtml } from "./webviewHtml";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
-import { findTodos, readTodoPreview, scanTodos, TODO_FILE_LIMIT, type TodoFile, type TodoMatch, type SkippedTodoFile } from "../services/todo/scanner";
+import { compareTodoFiles, findTodos, readTodoPreview, scanTodos, TODO_FILE_LIMIT, type TodoFile, type TodoMatch, type SkippedTodoFile } from "../services/todo/scanner";
 
 export type TodoScope = 'project' | 'current';
 export const todoId = (file: string, match: TodoMatch) => `${file}:${match.line}:${match.column}`;
@@ -103,9 +103,13 @@ export class TodoViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         this.skipped=this.skipped.filter(entry=>entry.path!==file);
         if(size>TODO_FILE_LIMIT)this.skipped.push({path:file,reason:'未保存内容超过 1 MiB'});
         const matches=size<=TODO_FILE_LIMIT?findTodos(document.getText(),file):[];
+        const previous=this.files.find(entry=>entry.path===file);
         this.files=this.files.filter(entry=>entry.path!==file);
-        if(matches.length)this.files.push({path:file,matches});
-        this.files.sort((a,b)=>a.path.localeCompare(b.path));
+        if(matches.length)this.files.push({
+            path:file,matches,lastCommitAt:previous?.lastCommitAt,
+            localChange:document.isDirty||previous?.localChange,
+        });
+        this.files.sort(compareTodoFiles);
     }
 
     refresh(): void {

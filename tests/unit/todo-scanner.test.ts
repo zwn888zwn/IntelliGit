@@ -51,6 +51,43 @@ it('filters the scope before scanning and does not follow symlinks outside the p
  }finally{await rm(outside,{recursive:true,force:true});}
 });
 
+it('sorts local changes first, then committed TODO files by their latest Git commit', async () => {
+    const git = (...args: string[]) => execFileSync('git', [
+        '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        '-c', 'commit.gpgSign=false', ...args,
+    ], { cwd: root, stdio: 'pipe' });
+    const commit = (date: string) => execFileSync('git', [
+        '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+        '-c', 'commit.gpgSign=false', 'commit', '-qm', 'test(todo): ✅ Set fixture history',
+    ], { cwd: root, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+    const older = '2024-01-10T12:00:00Z';
+    const newer = '2024-02-10T12:00:00Z';
+    // Brackets are literal path characters, not a Git pathspec pattern.
+    const recentPath = 'z[最近 修改].go';
+    for (const file of ['a-old.go', 'local.go', 'editor.go', recentPath]) {
+        await writeFile(join(root,file),'// TODO: initial\n');
+    }
+    git('add', '--all');
+    commit(older);
+    await writeFile(join(root,recentPath),'// TODO: first\n// FIXME: second\n');
+    git('add', '--all');
+    commit(newer);
+    await writeFile(join(root,'local.go'),'// TODO: staged\n');
+    git('add','--','local.go');
+    await writeFile(join(root,'untracked.go'),'// TODO: new\n');
+
+    const {files} = await scanTodos(root,new GitExecutor(root),
+        new Map([['editor.go','// FIXME: unsaved']]),new AbortController().signal);
+    expect(files.map(({path,localChange,lastCommitAt})=>[path,localChange,lastCommitAt])).toEqual([
+        ['editor.go',true,Date.parse(older)],
+        ['local.go',true,Date.parse(older)],
+        ['untracked.go',true,undefined],
+        [recentPath,false,Date.parse(newer)],
+        ['a-old.go',false,Date.parse(older)],
+    ]);
+    expect(files[3].matches.map(match=>match.line)).toEqual([0,1]);
+});
+
 it('includes Godot, template comments and lowercase markers like GoLand', () => {
  expect(findTodos('# todo: generated client\nvar x="TODO: string"','client.gd').map(m=>m.text)).toEqual(['todo: generated client']);
  expect(findTodos('{{!--\nTODO: template parent\n--}}\n{{! fixme: description }}\n# TODO: generated code','model.handlebars').map(m=>m.tag)).toEqual(['TODO','FIXME','TODO']);

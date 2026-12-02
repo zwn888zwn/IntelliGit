@@ -5,7 +5,18 @@ import { setImmediate as yieldToEditor } from "timers/promises";
 import type { GitExecutor } from "../../git/executor";
 
 export interface TodoMatch { line: number; column: number; endColumn: number; tag: string; text: string }
-export interface TodoFile { path: string; matches: TodoMatch[] }
+export interface TodoFile {
+    path: string;
+    matches: TodoMatch[];
+    localChange?: boolean;
+    lastCommitAt?: number;
+}
+
+export function compareTodoFiles(left: TodoFile, right: TodoFile): number {
+    return Number(Boolean(right.localChange)) - Number(Boolean(left.localChange))
+        || (right.lastCommitAt ?? -Infinity) - (left.lastCommitAt ?? -Infinity)
+        || left.path.localeCompare(right.path);
+}
 export const TODO_FILE_LIMIT = 1024 * 1024;
 const slashLanguages = new Set(['.go','.js','.jsx','.ts','.tsx','.mjs','.cjs','.java','.kt','.kts','.rs','.c','.cc','.cpp','.h','.hpp','.cs','.swift','.php','.dart','.scala','.vue','.svelte']);
 const hashLanguages = new Set(['.py','.sh','.bash','.zsh','.yaml','.yml','.toml','.rb','.r','.pl','.gd','.gdscript']);
@@ -126,11 +137,68 @@ export async function readTodoPreview(root: string, file: string, start: number,
     return lines;
 }
 
+async function readLastCommitTimes(executor: GitExecutor, files: TodoFile[], signal: AbortSignal) {
+    // Keep path arguments below Windows' command line limit and bound history work
+    // across all batches. A failed lookup should still leave the TODO list usable.
+    const historySignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+    const batches: TodoFile[][] = [];
+    let size = 0;
+    for (const file of files) {
+        if (!batches.length || size + file.path.length + 3 > 8000) {
+            batches.push([]);
+            size = 0;
+        }
+        batches[batches.length - 1].push(file);
+        size += file.path.length + 3;
+    }
+
+    for (const batch of batches) {
+        if (historySignal.aborted) break;
+        const output = await executor.runWithInput([
+            "--literal-pathspecs", "log", "--full-history", "--diff-merges=first-parent",
+            "--no-renames", "--no-show-signature", "--no-notes", "--no-decorate",
+            "--name-only", "--format=%x00%ct", "-z", "HEAD", "--",
+            ...batch.map(file => file.path),
+        ], "", historySignal).catch(() => "");
+        const paths = new Map(batch.map(file => [file.path, file]));
+        const fields = output.split("\0");
+        let seconds = NaN;
+        for (let i = 0; i < fields.length && paths.size; i++) {
+            const field = fields[i];
+            if (field === "") {
+                const timestamp = fields[i + 1];
+                if (timestamp !== undefined && /^-?\d+$/.test(timestamp)) {
+                    seconds = Number(timestamp);
+                    i++;
+                    // Git inserts one line break before the first path in a commit.
+                    if (fields[i + 1]?.startsWith("\n")) fields[i + 1] = fields[i + 1].slice(1);
+                }
+            } else if (Number.isFinite(seconds)) {
+                const file = paths.get(field);
+                if (file && Number.isFinite(new Date(seconds * 1000).getTime())) {
+                    file.lastCommitAt = seconds * 1000;
+                    paths.delete(field);
+                }
+            }
+        }
+    }
+}
+
 export async function scanTodos(root: string, executor: GitExecutor, snapshots: Map<string,string>, signal: AbortSignal,
     include: (file: string) => boolean = () => true) {
-    const output = await executor.runWithInput(['ls-files','--cached','--others','--exclude-standard','-z'],'',signal);
+    const [output, status] = await Promise.all([
+        executor.runWithInput(['ls-files','--cached','--others','--exclude-standard','-z'],'',signal),
+        executor.runWithInput([
+            '--no-optional-locks','status','--porcelain=v1','--no-renames','-z','-uall',
+        ],'',signal).catch(() => ""),
+    ]);
+    const localChanges = new Set(snapshots.keys());
+    for (const entry of status.split("\0")) {
+        if (entry.length > 3) localChanges.add(entry.slice(3));
+    }
     const paths = [...new Set(output.split('\0').filter(Boolean))]
-        .filter(file => supported(file) && include(file) && !/(^|\/)(node_modules|vendor|dist|build|\.git|\.venv)\//.test(file));
+        .filter(file => supported(file) && include(file) && !/(^|\/)(node_modules|vendor|dist|build|\.git|\.venv)\//.test(file))
+        .sort((left, right) => Number(localChanges.has(right)) - Number(localChanges.has(left)));
     const files: TodoFile[] = [];
     const skipped: SkippedTodoFile[] = [];
     let cursor = 0, count = 0;
@@ -159,8 +227,12 @@ export async function scanTodos(root: string, executor: GitExecutor, snapshots: 
             }
             if (signal.aborted) return;
             matches = matches.slice(0,5000-count);
-            if (matches.length) { files.push({path:file,matches}); count += matches.length; }
+            if (matches.length) {
+                files.push({path:file,matches,localChange:localChanges.has(file)});
+                count += matches.length;
+            }
         }
     }));
-    return { files: files.sort((a,b)=>a.path.localeCompare(b.path)), paths: paths.slice(0, limit), skipped, limited: cursor < paths.length || count >= 5000 };
+    if (!signal.aborted && files.length) await readLastCommitTimes(executor, files, signal);
+    return { files: files.sort(compareTodoFiles), paths: paths.slice(0, limit), skipped, limited: cursor < paths.length || count >= 5000 };
 }
