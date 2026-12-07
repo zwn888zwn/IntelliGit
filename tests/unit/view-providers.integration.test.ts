@@ -1126,7 +1126,7 @@ describe("view providers integration", () => {
 
     it("CommitGraphViewProvider deduplicates shared history before pagination, refresh, and hash search", async () => {
         const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
-        const gitOps = makeGitOpsMock();
+        const gitOps = { ...makeGitOpsMock(), getBranches: vi.fn(async () => []) };
         const otherGitOps = { ...makeGitOpsMock(), getBranches: vi.fn(async () => []) };
         const sharedCommits = Array.from({ length: 502 }, (_, index) => ({
             hash: `abcd${index.toString().padStart(4, "0")}`.padEnd(40, "0"),
@@ -1217,6 +1217,25 @@ describe("view providers integration", () => {
         await provider.refresh();
         expect(lastCommitMessage().commits.map(commit => commit.hash)).toEqual(otherHistory.map(commit => commit.hash));
         expect(gitOps.getLog).not.toHaveBeenCalled();
+        showQuickPick.mockResolvedValueOnce(entries);
+        await webview.send({ type: "chooseProjectFilter" });
+        expect(lastCommitMessage().commits.map(commit => commit.hash)).toEqual(expectedHashes.slice(0, 500));
+
+        // A click also narrows the history when the left-hand project is already active.
+        otherGitOps.getLog.mockClear();
+        await webview.send({ type: "branchPopupAction", action: "switchRepository", root: "/repo" });
+        expect(postMessageSpy).toHaveBeenCalledWith({ type: "setHistoryProjects", roots: ["/repo"] });
+        expect(lastCommitMessage().commits[0].hash).toBe("first-only");
+        expect(otherGitOps.getLog).not.toHaveBeenCalled();
+
+        const switchAction = vi.fn();
+        provider.onBranchPopupAction(switchAction);
+        await webview.send({ type: "branchPopupAction", action: "switchRepository", root: "/other" });
+        expect(switchAction).toHaveBeenCalledWith(expect.objectContaining({ root: "/other" }));
+        provider.setRepositoryContext(entries[1].info as never);
+        await provider.refresh({ reset: true });
+        expect(lastCommitMessage().commits[0].hash).toBe("other-only");
+
         showQuickPick.mockResolvedValueOnce(entries);
         await webview.send({ type: "chooseProjectFilter" });
         expect(lastCommitMessage().commits.map(commit => commit.hash)).toEqual(expectedHashes.slice(0, 500));

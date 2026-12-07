@@ -597,6 +597,8 @@ describe("low coverage components", () => {
         });
         expect(picRow.getAttribute("aria-current")).toBe("true");
         expect(container.textContent).toContain("HEAD");
+        expect(onBranchPopupAction).toHaveBeenCalledWith("switchRepository", "/repos/PicMath");
+        onBranchPopupAction.mockClear();
 
         act(() => {
             iosRow.dispatchEvent(

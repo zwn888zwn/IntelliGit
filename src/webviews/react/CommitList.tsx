@@ -464,7 +464,7 @@ export function CommitList({
             <div style={FILTER_BAR_STYLE}>
                 {hasRepositoryRail && onChooseProjectFilter ? (
                     <button type="button" aria-label="Filter commit history by project"
-                        title={`Filter commit history by project: ${projectLabel}`} onClick={onChooseProjectFilter}
+                        title="Select projects to show together" onClick={onChooseProjectFilter}
                         style={{ ...BRANCH_SCOPE_STYLE, display: "inline-flex", alignItems: "center", gap: 6,
                             maxWidth: 240, minWidth: 38, height: 24, padding: "2px 8px", borderRadius: 5,
                             border: "1px solid var(--vscode-dropdown-border, var(--vscode-panel-border))",

@@ -290,6 +290,19 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                         });
                         break;
                     case "branchPopupAction":
+                        if (msg.action === "switchRepository" && msg.root &&
+                            this.getRepositories().some(entry => entry.root === msg.root)) {
+                            const alreadyActive = this.repository?.root === msg.root;
+                            if (alreadyActive && !this.currentBranch &&
+                                this.historyRoots?.length === 1 && this.historyRoots[0] === msg.root) break;
+                            this.setHistoryProjects([msg.root]);
+                            this.setBranchFilter(null, false);
+                            if (alreadyActive) {
+                                await this.loadInitial();
+                                break;
+                            }
+                            // Switching the active repository refreshes the graph with its new branches.
+                        }
                         this._onBranchPopupAction.fire({
                             action: msg.action,
                             root: msg.root,
@@ -461,13 +474,17 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     }
 
     async filterByBranch(branch: string | null, clearText = true): Promise<void> {
+        this.setBranchFilter(branch, clearText);
+        await this.loadInitial();
+    }
+
+    private setBranchFilter(branch: string | null, clearText: boolean): void {
         this.pendingRevealHash = null;
         this.currentBranch = branch;
         if (clearText) this.filterText = "";
         this._onBranchFilterChanged.fire(branch);
         this.postToWebview({ type: "setSelectedBranch", branch });
         this.postToWebview({ type: "setFilterText", text: this.filterText });
-        await this.loadInitial();
     }
 
     async refresh(options: CommitGraphRefreshOptions = {}): Promise<void> {
@@ -536,6 +553,11 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         });
         if (!selected) return;
         const roots = selected.length === items.length ? null : selected.map(item => item.root);
+        this.setHistoryProjects(roots);
+        await this.filterByBranch(null, false);
+    }
+
+    private setHistoryProjects(roots: string[] | null): void {
         if (this.historyFilterFile) {
             const temp = this.historyFilterFile + "." + randomUUID() + ".tmp";
             try {
@@ -548,7 +570,6 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         }
         this.historyRoots = roots;
         this.postToWebview({ type: "setHistoryProjects", roots: this.historyRoots });
-        await this.filterByBranch(null, false);
     }
 
     private async chooseBranchFilter(): Promise<void> {

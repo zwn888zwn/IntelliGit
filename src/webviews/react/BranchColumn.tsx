@@ -603,11 +603,8 @@ export function BranchColumn({
                                 data-selected={selected ? "true" : "false"}
                                 aria-label={`Switch to repository ${repo.name}`}
                                 aria-current={selected ? "true" : undefined}
-                                title={`${repo.root}${currentBranchName ? `\nBranch: ${currentBranchName}` : ""}`}
-                                onClick={() => {
-                                    if (!selected)
-                                        onBranchPopupAction("switchRepository", repo.root);
-                                }}
+                                title={`${repo.root}${currentBranchName ? `\nBranch: ${currentBranchName}` : ""}\nShow only this project's history`}
+                                onClick={() => onBranchPopupAction("switchRepository", repo.root)}
                                 onContextMenu={(event) => {
                                     if (currentBranch)
                                         handleRepositoryContextMenu(
