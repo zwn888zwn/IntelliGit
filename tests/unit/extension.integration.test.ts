@@ -432,7 +432,7 @@ class MockCommitGraphViewProvider {
     }): Promise<void> {
         await this.branchActionEmitter.fireAsync(payload);
     }
-    async emitBranchPopupAction(payload: { action: string; root?: string }): Promise<void> {
+    async emitBranchPopupAction(payload: { action: string; root?: string; allRepositories?: boolean }): Promise<void> {
         await this.branchPopupActionEmitter.fireAsync(payload);
     }
     async emitChooseWorktreeLocation(payload: { currentLocation?: string }): Promise<void> {
@@ -1978,6 +1978,20 @@ describe("extension integration", () => {
                 defaultProjectName: "repo-b-main",
             }),
         );
+    });
+
+    it("asks for the new worktree repository when the list shows All", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        const action = { action: "newWorktree", allRepositories: true };
+        showQuickPick.mockResolvedValueOnce(undefined);
+        await latestCommitGraphProvider!.emitBranchPopupAction(action);
+        expect(latestCommitGraphProvider!.openWorktreeDialog).not.toHaveBeenCalled();
+        showQuickPick.mockResolvedValueOnce({ root: "/repo-b" });
+        await latestCommitGraphProvider!.emitBranchPopupAction(action);
+        expect(latestCommitGraphProvider!.openWorktreeDialog).toHaveBeenCalledWith(expect.objectContaining({
+            repository: expect.objectContaining({ root: "/repo-b" }),
+        }));
     });
 
     it("opens all repository worktrees from the top-level branch popup action", async () => {

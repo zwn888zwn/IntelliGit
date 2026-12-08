@@ -818,7 +818,7 @@ describe("CommitGraphApp integration", () => {
         expect(document.body.textContent).toContain("/repo-b-feature");
 
         const repoSelect = document.querySelector(
-            'select[aria-label="Repository for new worktree"]',
+            'select[aria-label="Filter worktrees by repository"]',
         ) as HTMLSelectElement;
         expect(repoSelect).toBeTruthy();
         const newWorktreeButton = Array.from(document.querySelectorAll("button")).find(

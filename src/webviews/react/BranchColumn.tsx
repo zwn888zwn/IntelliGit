@@ -12,6 +12,7 @@ import {
     LuChevronRight,
     LuCheck,
     LuFolderGit2,
+    LuEllipsis,
     LuGitBranch,
     LuListTree,
     LuTag,
@@ -277,8 +278,9 @@ export function BranchColumn({
     const [contextMenu, setContextMenu] = useState<{
         x: number;
         y: number;
-        branch: Branch;
+        branch?: Branch;
         repoRoot?: string;
+        repositoryMenu?: boolean;
         allRepositories?: boolean;
     } | null>(null);
     const [branchPopupOpen, setBranchPopupOpen] = useState(false);
@@ -396,12 +398,12 @@ export function BranchColumn({
     );
 
     const handleRepositoryContextMenu = useCallback(
-        (event: React.MouseEvent, repoRoot: string, branch: Branch) => {
+        (event: React.MouseEvent, repoRoot: string, branch?: Branch) => {
             event.preventDefault();
             event.stopPropagation();
             const row = event.currentTarget as HTMLElement;
             const { anchorX, anchorY } = computeAnchorPosition(row, event.clientX + 2);
-            setContextMenu({ x: anchorX, y: anchorY, branch, repoRoot });
+            setContextMenu({ x: anchorX, y: anchorY, branch, repoRoot, repositoryMenu: true });
         },
         [],
     );
@@ -418,7 +420,12 @@ export function BranchColumn({
     const handleContextMenuAction = useCallback(
         (action: string) => {
             if (!contextMenu) return;
-            if (!isBranchAction(action)) return;
+            if (contextMenu.repositoryMenu && contextMenu.repoRoot &&
+                (action === "openInCodex" || action === "resumeCodex")) {
+                onOpenWorktree({ repoRoot: contextMenu.repoRoot, path: contextMenu.repoRoot, codexAction: action });
+                return;
+            }
+            if (!contextMenu.branch || !isBranchAction(action)) return;
             onBranchAction(
                 action,
                 contextMenu.branch.name,
@@ -426,7 +433,7 @@ export function BranchColumn({
                 contextMenu.allRepositories,
             );
         },
-        [contextMenu, onBranchAction],
+        [contextMenu, onBranchAction, onOpenWorktree],
     );
 
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -581,6 +588,13 @@ export function BranchColumn({
                 ) : (
                 <div style={{ ...PANEL_TOOLBAR_STYLE, justifyContent: "space-between" }}>
                     <span title="Branches" style={{ fontSize: 12, fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Branches</span>
+                    {activeRepositoryRoot && (
+                        <button type="button" aria-label="Repository actions" title="Repository actions"
+                            onClick={event => handleRepositoryContextMenu(event, activeRepositoryRoot, actualCurrent)}
+                            style={{ display: "flex", marginLeft: "auto", border: 0, background: "transparent", color: "inherit", cursor: "pointer" }}>
+                            <LuEllipsis size={16} />
+                        </button>
+                    )}
                     <span style={PANEL_COUNT_STYLE} title={`${branches.length} branches`}>
                         {branches.length}
                     </span>
@@ -605,14 +619,7 @@ export function BranchColumn({
                                 aria-current={selected ? "true" : undefined}
                                 title={`${repo.root}${currentBranchName ? `\nBranch: ${currentBranchName}` : ""}\nShow only this project's history`}
                                 onClick={() => onBranchPopupAction("switchRepository", repo.root)}
-                                onContextMenu={(event) => {
-                                    if (currentBranch)
-                                        handleRepositoryContextMenu(
-                                            event,
-                                            repo.root,
-                                            currentBranch,
-                                        );
-                                }}
+                                onContextMenu={(event) => handleRepositoryContextMenu(event, repo.root, currentBranch)}
                                 style={REPOSITORY_ROW_STYLE}
                             >
                                 <span
@@ -858,8 +865,13 @@ export function BranchColumn({
                 <ContextMenu
                     x={contextMenu.x}
                     y={contextMenu.y}
-                    items={
-                        contextMenu.allRepositories
+                    items={[
+                        ...(contextMenu.repositoryMenu ? [
+                            { label: "Open in Codex", action: "openInCodex" },
+                            { label: "Resume Codex", action: "resumeCodex" },
+                            ...(contextMenu.branch ? [{ label: "", action: "sep-codex", separator: true }] : []),
+                        ] : []),
+                        ...(!contextMenu.branch ? [] : contextMenu.allRepositories
                             ? getAllRepositoriesBranchMenuItems(
                                   contextMenu.branch,
                                   actualCurrent?.name ?? "HEAD",
@@ -881,8 +893,8 @@ export function BranchColumn({
                                           ] ?? [],
                                       ),
                                   },
-                              )
-                    }
+                              )),
+                    ]}
                     minWidth={310}
                     onSelect={handleContextMenuAction}
                     onClose={closeContextMenu}
@@ -941,8 +953,8 @@ export function BranchColumn({
                     allRepositories={!worktreesDialogScope.repoRoot}
                     repositoryCount={repositories.length}
                     deleteResult={worktreeDeleteResult}
-                    onCreate={(repoRoot) => onBranchPopupAction("newWorktree", repoRoot)}
-                    onOpen={(repoRoot, path) => onOpenWorktree({ repoRoot, path })}
+                    onCreate={(repoRoot) => onBranchPopupAction("newWorktree", repoRoot, undefined, !repoRoot)}
+                    onOpen={(repoRoot, path, codexAction, resumeTarget) => onOpenWorktree({ repoRoot, path, codexAction, resumeTarget })}
                     onDelete={(repoRoot, path) => onDeleteWorktree({ repoRoot, path })}
                     onClose={onCloseWorktreesDialog}
                 />

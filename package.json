@@ -272,6 +272,8 @@
             ]
         },
         "commands": [
+            { "command": "intelligit.openInCodex", "title": "Open in Codex", "category": "IntelliGit" },
+            { "command": "intelligit.resumeCodex", "title": "Resume Codex", "category": "IntelliGit" },
                 {"command": "intelligit.ssh.add", "title": "添加 SSH 主机", "category": "IntelliGit SSH", "icon": "$(add)"},
                 {"command": "intelligit.ssh.edit", "title": "编辑主机", "category": "IntelliGit SSH", "icon": "$(edit)"},
                 {"command": "intelligit.ssh.remove", "title": "移除主机", "category": "IntelliGit SSH", "icon": "$(trash)"},
@@ -606,7 +608,13 @@
             }
         ],
         "menus": {
+            "scm/sourceControl": [
+                { "command": "intelligit.openInCodex", "when": "scmProvider == git && isWorkspaceTrusted && !remoteName", "group": "codex@1" },
+                { "command": "intelligit.resumeCodex", "when": "scmProvider == git && isWorkspaceTrusted && !remoteName", "group": "codex@2" }
+            ],
             "commandPalette": [
+                { "command": "intelligit.openInCodex", "when": "false" },
+                { "command": "intelligit.resumeCodex", "when": "false" },
                 { "command": "intelligit.ssh.add", "when": "!remoteName" },
                 {"command": "intelligit.ssh.edit", "when": "false"},
                 {"command": "intelligit.ssh.remove", "when": "false"},
@@ -926,6 +934,10 @@
         "configuration": {
             "title": "IntelliGit",
             "properties": {
+                "intelligit.codex.executablePath": {
+                    "type": "string", "scope": "application", "default": "",
+                    "description": "Optional absolute path to the local Codex CLI executable used by Open in Codex and Resume Codex."
+                },
                 "intelligit.ssh.hosts": {
                     "type": "array", "scope": "application", "default": [],
                     "description": "同步的 SSH 主机清单。系统 OpenSSH 使用本机密钥和 agent。主机别名也可供 Remote - SSH 使用。",

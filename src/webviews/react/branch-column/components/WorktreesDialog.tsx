@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { LuCircleCheck, LuMessageSquare } from "react-icons/lu";
+import type { CodexResumeTarget, CommitGraphInbound, CommitGraphOutbound, WorktreeChatSummary } from "../../commitGraphTypes";
+import { getVsCodeApi } from "../../shared/vscodeApi";
 import type { GitWorktree, RepositoryContextInfo } from "../../../../types";
 import { SYSTEM_FONT_STACK } from "../../../../utils/constants";
 import { ContextMenu, type MenuItem } from "../../shared/components/ContextMenu";
@@ -32,8 +35,8 @@ interface Props {
     allRepositories?: boolean;
     repositoryCount?: number;
     deleteResult?: WorktreeDeleteResult | null;
-    onCreate?: (repoRoot: string) => void;
-    onOpen: (repoRoot: string, path: string) => void;
+    onCreate?: (repoRoot?: string) => void;
+    onOpen: (repoRoot: string, path: string, codexAction?: "openInCodex" | "resumeCodex", resumeTarget?: CodexResumeTarget) => void;
     onDelete: (repoRoot: string, path: string) => void;
     onClose: () => void;
 }
@@ -44,8 +47,12 @@ interface RowMenuState {
     item: WorktreeDialogItem;
 }
 
+let nextChatRequest = 0;
+
 const MENU_ITEMS: MenuItem[] = [
     { label: "Open", action: "open" },
+    { label: "Open in Codex", action: "openInCodex" },
+    { label: "Resume Codex", action: "resumeCodex" },
     { label: "Delete...", action: "delete" },
 ];
 
@@ -61,13 +68,35 @@ export function WorktreesDialog({
     onDelete,
     onClose,
 }: Props): React.ReactElement {
+    const [chatSummaries, setChatSummaries] = useState<Record<string, WorktreeChatSummary>>({});
+    const pathsKey = JSON.stringify([...new Set(items.map(item => item.worktree.path))].sort());
+    useEffect(() => {
+        const paths: string[] = JSON.parse(pathsKey);
+        if (!paths.length) return;
+        let requestId: number;
+        const refresh = () => {
+            requestId = ++nextChatRequest;
+            getVsCodeApi<CommitGraphOutbound>().postMessage({ type: "getWorktreeChats", paths, requestId });
+        };
+        const receive = ({ data }: MessageEvent<CommitGraphInbound>) => {
+            if (data?.type === "worktreeChats" && data.requestId === requestId) setChatSummaries(data.summaries);
+        };
+        window.addEventListener("message", receive);
+        window.addEventListener("focus", refresh);
+        refresh();
+        return () => {
+            window.removeEventListener("focus", refresh);
+            window.removeEventListener("message", receive);
+        };
+    }, [pathsKey]);
     const [rowMenu, setRowMenu] = useState<RowMenuState | null>(null);
     const [confirmItem, setConfirmItem] = useState<WorktreeDialogItem | null>(null);
     const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
-    const [requestedCreateRepoRoot, setRequestedCreateRepoRoot] = useState("");
+    const [requestedRepository, setRequestedRepository] = useState("");
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [query, setQuery] = useState("");
     const [selectedKey, setSelectedKey] = useState<string | null>(null);
+    const backdropRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -82,7 +111,7 @@ export function WorktreesDialog({
         setErrorMessage(deleteResult.message ?? "Failed to delete worktree.");
     }, [deleteResult]);
 
-    const createRepositories = useMemo(() => {
+    const repositoryOptions = useMemo(() => {
         const byRoot = new Map<string, WorktreeDialogRepository>();
         for (const repo of repositories) byRoot.set(repo.root, repo);
         if (repository) {
@@ -106,11 +135,10 @@ export function WorktreesDialog({
         );
     }, [items, repositories, repository]);
 
-    const createRepoRoot = createRepositories.some(
-        (repo) => repo.root === requestedCreateRepoRoot,
-    )
-        ? requestedCreateRepoRoot
-        : createRepositories[0]?.root ?? "";
+    const showRepositoryFilter = allRepositories && repositoryOptions.length > 1;
+    const repositoryFilter = showRepositoryFilter && repositoryOptions.some(repo => repo.root === requestedRepository)
+        ? requestedRepository : "";
+    const createRepoRoot = showRepositoryFilter ? repositoryFilter || undefined : repository?.root ?? repositoryOptions[0]?.root;
 
     const sortedItems = useMemo(
         () =>
@@ -134,6 +162,7 @@ export function WorktreesDialog({
     );
     const searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const visibleItems = sortedItems.filter((item) => {
+        if (repositoryFilter && item.repoRoot !== repositoryFilter) return false;
         const text = `${item.repositoryName} ${item.worktree.branch ?? "Detached HEAD"} ${item.worktree.path}`.toLowerCase();
         return searchTerms.every((term) => text.includes(term));
     });
@@ -173,6 +202,10 @@ export function WorktreesDialog({
 
     const handleMenuAction = (action: string): void => {
         if (!rowMenu) return;
+        if (action === "openInCodex" || action === "resumeCodex") {
+            onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path, action);
+            return;
+        }
         if (action === "open") {
             onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path);
             return;
@@ -187,7 +220,7 @@ export function WorktreesDialog({
     };
 
     return createPortal(
-        <div style={BACKDROP_STYLE} role="presentation" onMouseDown={onClose}>
+        <div ref={backdropRef} style={BACKDROP_STYLE} role="presentation" onMouseDown={onClose}>
             <section
                 aria-label="Worktrees"
                 onMouseDown={(event) => event.stopPropagation()}
@@ -224,21 +257,26 @@ export function WorktreesDialog({
                         }}
                     />
                     <div style={HEADER_ACTIONS_STYLE}>
-                        {allRepositories && createRepositories.length > 1 && (
+                        {showRepositoryFilter && (
                             <select
-                                aria-label="Repository for new worktree"
-                                value={createRepoRoot}
-                                onChange={(event) => setRequestedCreateRepoRoot(event.target.value)}
+                                aria-label="Filter worktrees by repository"
+                                value={repositoryFilter}
+                                onChange={(event) => {
+                                    setRequestedRepository(event.target.value);
+                                    setRowMenu(null);
+                                    setSelectedKey(null);
+                                }}
                                 style={REPOSITORY_SELECT_STYLE}
                             >
-                                {createRepositories.map((repo) => (
+                                <option value="">All</option>
+                                {repositoryOptions.map((repo) => (
                                     <option key={repo.root} value={repo.root}>
                                         {repo.name}
                                     </option>
                                 ))}
                             </select>
                         )}
-                        {onCreate && createRepoRoot && (
+                        {onCreate && repositoryOptions.length > 0 && (
                             <button
                                 type="button"
                                 onClick={() => onCreate(createRepoRoot)}
@@ -259,6 +297,7 @@ export function WorktreesDialog({
                     ) : (
                         visibleItems.map((item) => {
                             const { worktree } = item;
+                            const chats = chatSummaries[worktree.path];
                             const current = isCurrentWorktree(item.repositoryRoot, worktree.path);
                             const branchName = worktree.branch ?? "Detached HEAD";
                             return (
@@ -298,7 +337,32 @@ export function WorktreesDialog({
                                             </span>
                                         )}
                                         <strong data-worktree-field="branch">{branchName}</strong>
-                                        {current && <span style={CURRENT_MARK_STYLE}>Current</span>}
+                                        {current && (
+                                            <span role="img" aria-label="Current worktree" title="当前工作树" style={CURRENT_MARK_STYLE}>
+                                                <LuCircleCheck size={14} aria-hidden="true" />
+                                            </span>
+                                        )}
+                                        {chats && (
+                                            <span style={CHAT_GROUP_STYLE}>
+                                                <button type="button" style={CHAT_COUNT_STYLE}
+                                                    aria-label={`Choose from ${chats.count} Codex chats`}
+                                                    title="Choose a Codex chat"
+                                                    onClick={event => {
+                                                        event.stopPropagation();
+                                                        onOpen(item.repoRoot, worktree.path, "resumeCodex", "picker");
+                                                    }}>
+                                                    <LuMessageSquare size={12} aria-hidden="true" /> {chats.count}
+                                                </button>
+                                                <button type="button" style={CHAT_TITLE_STYLE} title={chats.title}
+                                                    aria-label={`Resume Codex chat: ${chats.title}`}
+                                                    onClick={event => {
+                                                        event.stopPropagation();
+                                                        onOpen(item.repoRoot, worktree.path, "resumeCodex", { threadId: chats.threadId });
+                                                    }}>
+                                                    {chats.title}
+                                                </button>
+                                            </span>
+                                        )}
                                         <span data-worktree-field="path" style={PATH_STYLE}>{worktree.path}</span>
                                     </div>
                                     <span style={ACTION_CELL_STYLE}>
@@ -346,6 +410,7 @@ export function WorktreesDialog({
 
                 {rowMenu && (
                     <ContextMenu
+                        portalContainer={backdropRef.current}
                         x={rowMenu.x}
                         y={rowMenu.y}
                         minWidth={190}
@@ -516,10 +581,28 @@ const IDENTITY_STYLE: React.CSSProperties = {
     whiteSpace: "normal",
 };
 
+const CHAT_GROUP_STYLE: React.CSSProperties = {
+    display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "min(32ch, 100%)",
+};
+
+const CHAT_BUTTON_STYLE: React.CSSProperties = {
+    border: 0, background: "transparent", color: "var(--vscode-textLink-foreground)",
+    padding: "1px 2px", cursor: "pointer", font: "inherit", fontSize: 12,
+};
+
+const CHAT_COUNT_STYLE: React.CSSProperties = {
+    ...CHAT_BUTTON_STYLE, display: "inline-flex", alignItems: "center", gap: 3, flexShrink: 0,
+};
+
+const CHAT_TITLE_STYLE: React.CSSProperties = {
+    ...CHAT_BUTTON_STYLE, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+};
+
 const CURRENT_MARK_STYLE: React.CSSProperties = {
     color: "var(--vscode-charts-green, #7fd4cf)",
-    fontWeight: 700,
-    textAlign: "center",
+    display: "inline-flex",
+    alignSelf: "center",
+    flexShrink: 0,
 };
 
 const REPOSITORY_STYLE: React.CSSProperties = {

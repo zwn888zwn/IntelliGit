@@ -82,11 +82,20 @@ describe("low coverage components", () => {
         );
 
         const repoSelect = document.querySelector(
-            'select[aria-label="Repository for new worktree"]',
+            'select[aria-label="Filter worktrees by repository"]',
         ) as HTMLSelectElement;
         expect(repoSelect).toBeTruthy();
         expect(document.body.textContent).toContain("2 repositories");
         expect(document.body.textContent).toContain("xnmdwaterWeb");
+
+        const newWorktreeButton = Array.from(document.querySelectorAll("button")).find(
+            (button) => button.textContent?.trim() === "New Worktree...",
+        ) as HTMLButtonElement;
+        expect(newWorktreeButton).toBeTruthy();
+        expect(repoSelect.value).toBe("");
+        expect(document.querySelectorAll('[role="row"]')).toHaveLength(2);
+        act(() => { newWorktreeButton.click(); });
+        expect(onCreate).toHaveBeenLastCalledWith(undefined);
 
         act(() => {
             repoSelect.value = repositories[1].root;
@@ -94,10 +103,9 @@ describe("low coverage components", () => {
         });
         await flush();
 
-        const newWorktreeButton = Array.from(document.querySelectorAll("button")).find(
-            (button) => button.textContent?.trim() === "New Worktree...",
-        ) as HTMLButtonElement;
-        expect(newWorktreeButton).toBeTruthy();
+        expect(document.querySelectorAll('[role="row"]')).toHaveLength(1);
+        expect(document.querySelector('[role="row"]')?.textContent).toContain("/repos/xnmdwaterWeb-feature");
+
         act(() => {
             newWorktreeButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
@@ -206,6 +214,25 @@ describe("low coverage components", () => {
         expect(document.querySelector('[role="grid"][aria-label="Worktree list"]')).toBeTruthy();
         expect(rows()[0].getAttribute("aria-selected")).toBe("true");
 
+        expect(rows()[0].querySelector('[aria-label="Current worktree"] svg')).toBeTruthy();
+        expect(rows()[1].querySelector('[aria-label="Current worktree"]')).toBeNull();
+        const req = mockVscodeApi.postMessage.mock.calls.map(([message]) => message).reverse()
+            .find(message => message.type === "getWorktreeChats");
+        const threadId = "00000000-0000-0000-0000-000000000123";
+        const summaries = { "/repos/beta-release": { count: 2, threadId, title: "Fix export" } };
+        const reply = (requestId: number) => window.dispatchEvent(new MessageEvent("message", {
+            data: { type: "worktreeChats", requestId, summaries },
+        }));
+        act(() => { reply(req.requestId - 1); });
+        expect(document.querySelector('[title="Fix export"]')).toBeNull();
+        act(() => { reply(req.requestId); });
+        expect(rows()[0].querySelector('[title="Fix export"]')).toBeNull();
+        const chatRow = rows().find(row => row.textContent?.includes("/repos/beta-release"))!;
+        act(() => { chatRow.querySelector<HTMLButtonElement>('[title="Fix export"]')!.click(); });
+        expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", "resumeCodex", { threadId });
+        act(() => { chatRow.querySelector<HTMLButtonElement>('[aria-label="Choose from 2 Codex chats"]')!.click(); });
+        expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", "resumeCodex", "picker");
+
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
         });
@@ -231,6 +258,17 @@ describe("low coverage components", () => {
         await flush();
         expect(rows()).toHaveLength(1);
         expect(rows()[0].getAttribute("aria-selected")).toBe("true");
+        for (const [label, action] of [["Open in Codex", "openInCodex"], ["Resume Codex", "resumeCodex"]]) {
+            act(() => { rows()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+            const dialog = document.querySelector('section[aria-label="Worktrees"]')!;
+            // Same stacking context as the dialog, outside its overflow clipping.
+            expect(document.querySelector('[role="menu"]')?.parentElement).toBe(dialog.parentElement);
+            const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+                .find(element => element.textContent === label);
+            expect(item).toBeDefined();
+            act(() => { item!.click(); });
+            expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", action);
+        }
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         });
@@ -557,6 +595,7 @@ describe("low coverage components", () => {
         ];
         const onBranchPopupAction = vi.fn();
         const onBranchAction = vi.fn();
+        const onOpenWorktree = vi.fn();
         const { root, container } = mount(
             <BranchColumn
                 branches={picBranches}
@@ -568,6 +607,7 @@ describe("low coverage components", () => {
                 }}
                 selectedBranch={null}
                 onSelectBranch={vi.fn()}
+                onOpenWorktree={onOpenWorktree}
                 onBranchAction={onBranchAction}
                 onBranchPopupAction={onBranchPopupAction}
             />,
@@ -627,6 +667,15 @@ describe("low coverage components", () => {
             undefined,
         );
 
+        for (const [label, action] of [["Open in Codex", "openInCodex"], ["Resume Codex", "resumeCodex"]]) {
+            act(() => { iosRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+            const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+                .find(element => element.textContent === label);
+            act(() => { item!.click(); });
+            expect(onOpenWorktree).toHaveBeenLastCalledWith({ repoRoot: "/repos/IosLatex", path: "/repos/IosLatex", codexAction: action });
+            expect(onBranchPopupAction).not.toHaveBeenCalled();
+        }
+
         act(() => {
             iosRow.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
@@ -657,6 +706,7 @@ describe("low coverage components", () => {
             root: "/repos/PicMath",
             color: "#ff5722",
         };
+        const onOpenWorktree = vi.fn();
         const { root, container } = mount(
             <BranchColumn
                 branches={[]}
@@ -664,11 +714,18 @@ describe("low coverage components", () => {
                 repository={repository}
                 selectedBranch={null}
                 onSelectBranch={vi.fn()}
+                onOpenWorktree={onOpenWorktree}
                 onBranchAction={vi.fn()}
             />,
         );
 
         expect(container.querySelector('[aria-label="Repositories"]')).toBeNull();
+
+        act(() => { container.querySelector<HTMLButtonElement>('[aria-label="Repository actions"]')!.click(); });
+        const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+            .find(element => element.textContent === "Open in Codex");
+        act(() => { item!.click(); });
+        expect(onOpenWorktree).toHaveBeenCalledWith({ repoRoot: repository.root, path: repository.root, codexAction: "openInCodex" });
 
         unmount(root, container);
     });
@@ -1000,10 +1057,14 @@ describe("low coverage components", () => {
         unmount(root, container);
     });
 
-    it.each([false, true])(
-        "CommitRow shows multiple tags only in the tooltip (branches: %s)",
-        async (hasBranches) => {
-            const tags = ["release/v1.0.0", "web-game/color-cards/v1.0.0", "production"];
+    it.each([
+        { hasBranches: false, tags: ["v2.0.2"], inlineLabel: "v2.0.2" },
+        { hasBranches: true, tags: ["v2.0.2"], inlineLabel: "main & origin/main" },
+        { hasBranches: false, tags: ["release/v1.0.0", "web-game/color-cards/v1.0.0", "production"], inlineLabel: "" },
+        { hasBranches: true, tags: ["release/v1.0.0", "web-game/color-cards/v1.0.0", "production"], inlineLabel: "main & origin/main" },
+    ])(
+        "CommitRow labels tags inline as '$inlineLabel' and lists all tags on hover ($tags)",
+        async ({ hasBranches, tags, inlineLabel }) => {
             const { root, container } = mount(
                 <CommitRow
                     commit={{
@@ -1031,10 +1092,9 @@ describe("low coverage components", () => {
             );
             expect(container.querySelectorAll('[data-ref-kind="tag"]')).toHaveLength(1);
             expect(container.querySelectorAll('[data-ref-kind="tag"] svg')).toHaveLength(tags.length);
-            for (const tag of tags) expect(container.textContent).not.toContain(tag);
             expect(container.textContent).not.toContain("+1");
             const indicator = container.querySelector('[aria-label^="Branches ("]') as HTMLElement;
-            expect(indicator.textContent).toBe(hasBranches ? "main & origin/main" : "");
+            expect(indicator.textContent).toBe(inlineLabel);
             act(() => indicator.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 420)); });
             const tooltip = document.querySelector('[role="tooltip"]') as HTMLElement;

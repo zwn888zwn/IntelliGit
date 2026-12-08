@@ -83,8 +83,9 @@ import {
     resolveAndValidateWorktreeTarget,
     resolveRemoteBranchTarget,
 } from "./services/worktreeService";
-import type { CreateWorktreePayload } from "./webviews/react/commitGraphTypes";
+import type { CreateWorktreePayload, WorktreePathPayload } from "./webviews/react/commitGraphTypes";
 
+import { registerCodexWorktree, worktreeChatSummaries } from "./services/codexWorktree";
 import { registerSsh } from "./views/SshView";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -146,6 +147,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         ));
         return;
     }
+    registerCodexWorktree(context);
     const workspaceFilePath =
         vscode.workspace.workspaceFile?.scheme === "file"
             ? vscode.workspace.workspaceFile.fsPath
@@ -186,6 +188,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         () => repositoryService.listRepositories(),
         (root) => repositoryService.listRepositories().find((entry) => entry.root === root) ?? null,
         context.storageUri,
+        paths => worktreeChatSummaries(context.globalStorageUri.fsPath, paths),
     );
     const commitInfo = new CommitInfoViewProvider(context.extensionUri);
     const branchStatusBar = new BranchStatusBarController();
@@ -806,6 +809,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 await openAllWorktreesDialog();
                 return;
             }
+            if (action === "newWorktree" && allRepositories && !root) {
+                const picked = await vscode.window.showQuickPick(
+                    repositoryService.listRepositories().map(repo => ({ label: repo.info.name, description: repo.root, root: repo.root })),
+                    { placeHolder: "Select a repository for the new worktree" },
+                );
+                if (!picked) return;
+                root = picked.root;
+            }
             const targetRepository = root
                 ? repositoryService.listRepositories().find(entry => entry.root === root) ?? null
                 : getCurrentRepository();
@@ -1105,7 +1116,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
     }
 
-    async function handleOpenWorktreeRequest(payload: { repoRoot: string; path: string }): Promise<void> {
+    async function handleOpenWorktreeRequest(payload: WorktreePathPayload): Promise<void> {
         try {
             const repository = repositoryService
                 .listRepositories()
@@ -1115,7 +1126,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const worktrees = await refreshRepositoryWorktrees(repository);
             const worktree = findWorktreeByPath(worktrees, payload.path);
             if (!worktree) throw new Error(`Worktree was not found: ${payload.path}`);
-
+            if (payload.codexAction === "openInCodex" || payload.codexAction === "resumeCodex") {
+                await vscode.commands.executeCommand("intelligit." + payload.codexAction, vscode.Uri.file(worktree.path), payload.resumeTarget);
+                return;
+            }
             await openWorktreePath(worktree.path);
         } catch (error) {
             const message = getErrorMessage(error);

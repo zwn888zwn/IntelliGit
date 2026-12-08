@@ -63,6 +63,7 @@ interface Props {
     y: number;
     items: MenuItem[];
     minWidth?: number;
+    portalContainer?: HTMLElement | null;
     onSelect: (action: string) => void;
     onClose: () => void;
 }
@@ -72,6 +73,7 @@ export function ContextMenu({
     y,
     items,
     minWidth = 180,
+    portalContainer,
     onSelect,
     onClose,
 }: Props): React.ReactElement {
@@ -262,6 +264,6 @@ export function ContextMenu({
                 );
             })}
         </div>,
-        document.body,
+        portalContainer ?? document.body,
     );
 }

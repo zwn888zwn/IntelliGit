@@ -27,6 +27,7 @@ import type {
     CreateWorktreePayload,
     OpenWorktreeDialogPayload,
     WorktreePathPayload,
+    WorktreeChatSummary,
 } from "../webviews/react/commitGraphTypes";
 import { getErrorMessage } from "../utils/errors";
 import { IconThemeService } from "./shared";
@@ -139,6 +140,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         private readonly listRepositories: () => RepositoryEntry[] = () => [],
         private readonly getRepositoryByRoot: (root: string) => RepositoryEntry | null = () => null,
         storageUri?: vscode.Uri,
+        private readonly loadWorktreeChats?: (paths: string[]) => Promise<Record<string, WorktreeChatSummary>>,
     ) {
         this.iconTheme = new IconThemeService(this.extensionUri);
         if (storageUri) {
@@ -209,6 +211,15 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                     case "finishHistoryEdit":
                         if (msg.id === this.historyDialogId) this.closeHistoryDialog(typeof msg.message === "string" ? msg.message : undefined);
                         break;
+                    case "getWorktreeChats": {
+                        if (!this.loadWorktreeChats || !Array.isArray(msg.paths)) break;
+                        const known = new Set(Object.values(this.worktreeSnapshotsByRoot).flat().map(tree => tree.path));
+                        const paths = msg.paths.filter(location => known.has(location));
+                        // A missing CLI must not interrupt Git operations or show an error popup.
+                        const summaries = await this.loadWorktreeChats(paths).catch(() => ({}));
+                        this.postToWebview({ type: "worktreeChats", requestId: msg.requestId, summaries });
+                        break;
+                    }
                     case "getTrackingPreview": {
                         if (msg.repoRoot !== this.repository?.root) break;
                         const snapshot = this.branchSnapshotsByRoot[msg.repoRoot] ?? [];

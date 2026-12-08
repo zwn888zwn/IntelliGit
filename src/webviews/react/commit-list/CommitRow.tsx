@@ -132,6 +132,9 @@ function BranchRefsIndicator({
         closeTimerRef.current = setTimeout(() => setTooltipPos(null), 100);
     };
     if (groups.length === 0) return null;
+    const inlineLabel = groups.length === 1 && groups[0].names.length === 1
+        ? groups[0].names[0]
+        : displayRefs.join(" & ") || (branchRefs.includes("HEAD") ? "HEAD" : "");
 
     return (
         <span
@@ -201,7 +204,7 @@ function BranchRefsIndicator({
                     whiteSpace: "nowrap",
                 }}
             >
-                {displayRefs.join(" & ") || (branchRefs.includes("HEAD") ? "HEAD" : "")}
+                {inlineLabel}
             </span>
             {tooltipPos &&
                 createPortal(

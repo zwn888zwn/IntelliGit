@@ -80,7 +80,17 @@ export interface CreateWorktreePayload {
     location: string;
 }
 
+export interface WorktreeChatSummary {
+    count: number;
+    threadId: string;
+    title: string;
+}
+
+export type CodexResumeTarget = "picker" | { threadId: string };
+
 export interface WorktreePathPayload {
+    resumeTarget?: CodexResumeTarget;
+    codexAction?: "openInCodex" | "resumeCodex";
     repoRoot: string;
     path: string;
 }
@@ -104,6 +114,7 @@ export interface EditHistoryPrompt {
 /** Messages sent FROM the webview TO the extension host. */
 export type CommitGraphOutbound =
     | { type: "finishHistoryEdit"; id: number; message?: string }
+    | { type: "getWorktreeChats"; requestId: number; paths: string[] }
     | { type: "getTrackingPreview"; repoRoot: string; branchName: string; requestId: number }
     | { type: "setPipelineCommits"; commits: Array<{ repoRoot: string; hash: string }> }
     | { type: "openPipeline"; repoRoot: string; hash: string }
@@ -141,6 +152,7 @@ export type CommitGraphOutbound =
 export type CommitGraphInbound =
     | { type: "editHistory"; id: number; prompt: EditHistoryPrompt }
     | { type: "closeHistoryEdit" }
+    | { type: "worktreeChats"; requestId: number; summaries: Record<string, WorktreeChatSummary> }
     | { type: "trackingPreview"; requestId: number; preview: BranchTrackingPreview }
     | {
           type: "setPipelineStatuses";
