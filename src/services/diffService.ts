@@ -72,6 +72,7 @@ class IntelliGitDiffContentProvider implements vscode.TextDocumentContentProvide
             markAsCommitDiff?: boolean;
             originalPath?: string;
             sourceFsPath?: string;
+            repoRoot?: string;
             sourceLine?: number;
             projectComparisonId?: string;
         } = {},
@@ -94,6 +95,7 @@ class IntelliGitDiffContentProvider implements vscode.TextDocumentContentProvide
         if (options.sourceFsPath) {
             query.set("sourceFsPath", options.sourceFsPath);
         }
+        if (options.repoRoot) query.set("repoRoot", options.repoRoot);
         if (options.sourceLine) query.set("sourceLine", String(options.sourceLine));
         const uri = vscode.Uri.from({
             scheme: DIFF_DOCUMENT_SCHEME,
@@ -448,6 +450,20 @@ function getCommitDiffSourceUri(uri: vscode.Uri): vscode.Uri | null {
     return vscode.Uri.file(sourceFsPath);
 }
 
+/** Resolve the selected side, including paths which exist only in Git history. */
+export function getCodexSelectionSource(uri: vscode.Uri) {
+    if (uri.scheme === "file") return { file: uri.fsPath, ref: null, excerpt: false, repoRoot: undefined };
+    const query = parseDiffDocumentQuery(uri);
+    const repoRoot = query?.get("repoRoot") || undefined;
+    const relative = query?.get("path");
+    const file = repoRoot && relative && path.isAbsolute(repoRoot)
+        ? path.join(repoRoot, assertRepoRelativePath(relative))
+        : getCommitDiffSourceUri(uri)?.fsPath;
+    if (!file || !path.isAbsolute(file)) throw new Error("Cannot identify the source file for this selection.");
+    const ref = uri.scheme === GIT_SCHEME && parseGitResourceQuery(uri)?.ref === "" ? "index" : getDiffRefFromUri(uri);
+    return { file, ref, excerpt: !!query?.has("sourceLine"), repoRoot };
+}
+
 function isWordBoundaryCharacter(value: string | undefined): boolean {
     return !value || !/[A-Za-z0-9_]/.test(value);
 }
@@ -764,7 +780,7 @@ export async function openDiffAgainstGitRef(
             repoRelativeFilePath,
             trimmedRef,
             refSnapshot.content,
-            { forcePlainTextUri: refSnapshot.forcePlainTextUri },
+            { forcePlainTextUri: refSnapshot.forcePlainTextUri, sourceFsPath: fileUri.fsPath },
         ),
     );
     const title = `${repoRelativeFilePath} (${sourceLabel}: ${trimmedRef}) <-> Working Tree`;
@@ -860,6 +876,7 @@ export async function openCommitFileDiff(
             markAsCommitDiff: true,
             originalPath: safePath,
             sourceFsPath: workingTreeUri.fsPath,
+            repoRoot,
         }),
     );
     const rightDoc = await vscode.workspace.openTextDocument(
@@ -868,6 +885,7 @@ export async function openCommitFileDiff(
             markAsCommitDiff: true,
             originalPath: safePath,
             sourceFsPath: workingTreeUri.fsPath,
+            repoRoot,
         }),
     );
     const shortParent = parentDisplayHash.slice(0, 8);
@@ -915,6 +933,7 @@ export async function openShelvedFileDiff(
             forcePlainTextUri: baseSnapshot.forcePlainTextUri,
             originalPath: safePath,
             sourceFsPath: workingTreeUri.fsPath,
+            repoRoot,
         }),
     );
     const rightDoc = await vscode.workspace.openTextDocument(
@@ -922,6 +941,7 @@ export async function openShelvedFileDiff(
             forcePlainTextUri: stashSnapshot.forcePlainTextUri,
             originalPath: safePath,
             sourceFsPath: workingTreeUri.fsPath,
+            repoRoot,
         }),
     );
 
@@ -1005,6 +1025,7 @@ export async function openBranchComparisonFileDiff(
         getDiffContentProvider().createUri(leftPath, trimmedRef, leftSnapshot.content, {
             forcePlainTextUri: leftSnapshot.forcePlainTextUri,
             originalPath: leftPath,
+            repoRoot,
             projectComparisonId,
         }),
     );
@@ -1020,6 +1041,7 @@ export async function openBranchComparisonFileDiff(
                 forcePlainTextUri: rightSnapshot.forcePlainTextUri,
                 originalPath: safePath,
                 sourceFsPath: workingTreeUri.fsPath,
+                repoRoot,
                 projectComparisonId,
             }),
         );
@@ -1043,6 +1065,7 @@ export async function openBranchComparisonFileDiff(
                 {
                     forcePlainTextUri: rightContent.length > 0,
                     originalPath: safePath,
+                    repoRoot,
                     projectComparisonId,
                 },
             ),
@@ -1097,7 +1120,8 @@ export async function openWorkingTreeFileDiff(
 
     const diffProvider = getDiffContentProvider();
     const leftDoc = await vscode.workspace.openTextDocument(
-        diffProvider.createUri(safePath, "HEAD", leftSnapshot.content, {
+        diffProvider.createUri(leftPath, "HEAD", leftSnapshot.content, {
+            repoRoot,
             forcePlainTextUri: leftSnapshot.forcePlainTextUri,
         }),
     );
@@ -1110,6 +1134,7 @@ export async function openWorkingTreeFileDiff(
         const rightSnapshot = makeTextDiffSnapshot(safePath, rightContent, "working tree");
         const rightDoc = await vscode.workspace.openTextDocument(
             diffProvider.createUri(safePath, "working-tree", rightSnapshot.content, {
+                repoRoot,
                 forcePlainTextUri: rightSnapshot.forcePlainTextUri,
             }),
         );
@@ -1127,7 +1152,7 @@ export async function openWorkingTreeFileDiff(
                     safePath,
                     "working-tree",
                     binaryPlaceholder(path.basename(safePath), "working tree"),
-                    { forcePlainTextUri: true },
+                    { forcePlainTextUri: true, repoRoot },
                 ),
             );
             rightUri = rightDoc.uri;

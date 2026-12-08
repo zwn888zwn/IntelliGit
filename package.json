@@ -272,6 +272,7 @@
             ]
         },
         "commands": [
+            { "command": "intelligit.sendToCodex", "title": "Send to Codex", "category": "IntelliGit" },
             { "command": "intelligit.openInCodex", "title": "Open in Codex", "category": "IntelliGit" },
             { "command": "intelligit.resumeCodex", "title": "Resume Codex", "category": "IntelliGit" },
                 {"command": "intelligit.ssh.add", "title": "添加 SSH 主机", "category": "IntelliGit SSH", "icon": "$(add)"},
@@ -613,6 +614,7 @@
                 { "command": "intelligit.resumeCodex", "when": "scmProvider == git && isWorkspaceTrusted && !remoteName", "group": "codex@2" }
             ],
             "commandPalette": [
+                { "command": "intelligit.sendToCodex", "when": "isWorkspaceTrusted && !remoteName && editorHasSelection && resourceScheme =~ /^(file|git|intelligit-diff|intelligit-diff-editable)$/" },
                 { "command": "intelligit.openInCodex", "when": "false" },
                 { "command": "intelligit.resumeCodex", "when": "false" },
                 { "command": "intelligit.ssh.add", "when": "!remoteName" },
@@ -653,6 +655,7 @@
                 }
             ],
             "editor/context": [
+                { "command": "intelligit.sendToCodex", "when": "isWorkspaceTrusted && !remoteName && editorHasSelection && resourceScheme =~ /^(file|git|intelligit-diff|intelligit-diff-editable)$/", "group": "navigation@8" },
                 {
                     "command": "intelligit.previewJson",
                     "when": "resourceScheme == file && resourceExtname == .json",

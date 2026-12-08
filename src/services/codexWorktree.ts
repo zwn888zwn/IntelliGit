@@ -3,6 +3,7 @@ import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { GitExecutor } from "../git/executor";
+import { captureCodexReview, chooseReviewChat, openCodexReview, reviewPromptQuery } from "./codexReview";
 import { parseWorktreeListPorcelain } from "./worktreeService";
 import { checkCodexCapabilities, CodexAppServer, CodexProject, CodexThread, isThreadId, resolveCodexCli } from "./codexAppServer";
 import type { CodexResumeTarget, WorktreeChatSummary } from "../webviews/react/commitGraphTypes";
@@ -111,7 +112,55 @@ export async function worktreeChatSummaries(storage: string, paths: string[]): P
     }
 }
 
+async function createProjectChat(server: CodexAppServer, cwd: string, drafts: string): Promise<CodexThread | undefined> {
+    const project = await selectProject(server, cwd);
+    if (!project) return undefined;
+    await mkdir(drafts, { recursive: true });
+    const { thread } = await server.request<{ thread: CodexThread }>("thread/start", { cwd, projectId: project.id });
+    if (!isThreadId(thread.id) || pathKey(thread.cwd) !== pathKey(cwd) || thread.projectId !== project.id) {
+        throw new Error("Codex returned a different worktree or project. Opening the chat was cancelled.");
+    }
+    // Persist the empty draft in its existing section. Setting a title here
+    // would override Codex's first-message title with the checkout name.
+    await server.request("thread/section/move", { threadId: thread.id, sectionId: thread.section?.id ?? null });
+    await writeFile(path.join(drafts, thread.id), "");
+    return thread;
+}
+
 export function registerCodexWorktree(context: vscode.ExtensionContext): void {
+    context.subscriptions.push(vscode.commands.registerCommand("intelligit.sendToCodex", async (target?: vscode.Uri) => {
+        let server: CodexAppServer | undefined;
+        try {
+            if (!vscode.workspace.isTrusted || vscode.env.remoteName) throw new Error("请在受信任的本地工作区发送选区。");
+            const editor = vscode.window.activeTextEditor;
+            if (!editor || (target instanceof vscode.Uri && editor.document.uri.toString() !== target.toString())) {
+                throw new Error("请在要发送的编辑器或 Diff 一侧选中代码。");
+            }
+            const { cwd, draft } = await captureCodexReview(editor);
+            server = await connectCodex();
+            const drafts = draftDirectory(context.globalStorageUri.fsPath, cwd);
+            const chats = await chatsForWorktree(server, cwd, drafts);
+            const query = reviewPromptQuery(draft);
+            const selected = await chooseReviewChat(cwd, chats, !!query);
+            if (!selected) return;
+            let thread = selected.chat;
+            if (thread) {
+                // A chat can move or be archived while the picker is open.
+                const chosenId = thread.id;
+                thread = (await chatsForWorktree(server, cwd, drafts)).find(chat => chat.id === chosenId);
+                if (!thread) throw new Error("所选聊天已移出此 Worktree 或已归档。");
+            } else {
+                thread = await createProjectChat(server, cwd, drafts);
+                if (!thread) return;
+            }
+            await openCodexReview(thread.id, draft, selected.prefill ? query : undefined);
+            return thread.id;
+        } catch (error) {
+            void vscode.window.showErrorMessage("IntelliGit: " + (error instanceof Error ? error.message : String(error)));
+        } finally {
+            server?.close();
+        }
+    }));
     for (const command of ["openInCodex", "resumeCodex"] as const) {
         context.subscriptions.push(vscode.commands.registerCommand("intelligit." + command, async (target?: vscode.SourceControl | vscode.Uri, resumeTarget?: CodexResumeTarget) => {
             let server: CodexAppServer | undefined;
@@ -142,17 +191,8 @@ export function registerCodexWorktree(context: vscode.ExtensionContext): void {
                     } else if (!await vscode.window.showInformationMessage("No Codex chats for this worktree.", "Open in Codex")) return;
                 }
                 if (!thread) {
-                    const project = await selectProject(server, cwd);
-                    if (!project) return;
-                    await mkdir(drafts, { recursive: true });
-                    ({ thread } = await server.request<{ thread: CodexThread }>("thread/start", { cwd, projectId: project.id }));
-                    if (!isThreadId(thread.id) || pathKey(thread.cwd) !== pathKey(cwd) || thread.projectId !== project.id) {
-                        throw new Error("Codex returned a different worktree or project. Opening the chat was cancelled.");
-                    }
-                    // Persist the empty draft in its existing section. Setting a title here
-                    // would override Codex's first-message title with the checkout name.
-                    await server.request("thread/section/move", { threadId: thread.id, sectionId: thread.section?.id ?? null });
-                    await writeFile(path.join(drafts, thread.id), "");
+                    thread = await createProjectChat(server, cwd, drafts);
+                    if (!thread) return;
                 }
                 const opened = await vscode.env.openExternal(vscode.Uri.parse("codex://threads/" + thread.id));
                 if (!opened) throw new Error("Could not open Codex desktop. Install or open it, then use Resume Codex.");
