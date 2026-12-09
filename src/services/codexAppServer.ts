@@ -87,7 +87,7 @@ export async function checkCodexCapabilities(file: string, group = false): Promi
 }
 
 export interface CodexProject { id: string; name: string; roots: { path: string }[] }
-export interface CodexThread { id: string; projectId: string | null; cwd: string; updatedAt: number; section?: { id: string } | null; name?: string; preview?: string; path?: string }
+export interface CodexThread { id: string; projectId: string | null; cwd: string; createdAt?: number; updatedAt: number; section?: { id: string } | null; name?: string; preview?: string; path?: string }
 
 export const isThreadId = (id: string) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 

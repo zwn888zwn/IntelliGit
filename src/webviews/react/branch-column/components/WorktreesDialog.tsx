@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LuCircleCheck, LuMessageSquare } from "react-icons/lu";
-import type { CodexResumeTarget, CommitGraphInbound, CommitGraphOutbound, WorktreeGroups, WorktreePathPayload, WorktreeChatSummary } from "../../commitGraphTypes";
+import type { CommitGraphInbound, CommitGraphOutbound, WorktreeGroups, WorktreePathPayload, WorktreeChatSummary } from "../../commitGraphTypes";
 import { getVsCodeApi } from "../../shared/vscodeApi";
 import type { GitWorktree, RepositoryContextInfo } from "../../../../types";
 import { SYSTEM_FONT_STACK } from "../../../../utils/constants";
@@ -37,8 +37,8 @@ interface Props {
     repositoryCount?: number;
     deleteResult?: WorktreeDeleteResult | null;
     onCreate?: (repoRoot?: string) => void;
-    onOpen: (repoRoot: string, path: string, codexAction?: WorktreePathPayload["codexAction"], resumeTarget?: CodexResumeTarget, groupId?: string) => void;
-    onDelete: (repoRoot: string, path: string) => void;
+    onOpen: (payload: WorktreePathPayload) => void;
+    onDelete: (repoRoot: string, path: string, marker?: string) => void;
     onClose: () => void;
 }
 
@@ -176,6 +176,13 @@ export function WorktreesDialog({
             ?.scrollIntoView?.({ block: "nearest" });
     }, [activeKey]);
 
+    const openRow = (
+        item: WorktreeDialogItem,
+        options?: Pick<WorktreePathPayload, "codexAction" | "resumeTarget" | "groupId">,
+    ) => onOpen({
+        repoRoot: item.repoRoot, path: item.worktree.path, marker: item.worktree.marker, ...options,
+    });
+
     const handleListKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
         if (confirmItem || rowMenu || (event.target as HTMLElement).tagName === "BUTTON") return;
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -192,7 +199,7 @@ export function WorktreesDialog({
             }
         } else if (event.key === "Enter" && selectedItem) {
             event.preventDefault();
-            onOpen(selectedItem.repoRoot, selectedItem.worktree.path);
+            openRow(selectedItem);
         }
     };
     const subtitle = allRepositories
@@ -215,15 +222,15 @@ export function WorktreesDialog({
     const handleMenuAction = (action: string): void => {
         if (!rowMenu) return;
         if (action.startsWith("group:")) {
-            onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path, "openGroupInCodex", undefined, action.slice(6));
+            openRow(rowMenu.item, { codexAction: "openGroupInCodex", groupId: action.slice(6) });
             return;
         }
         if (action === "openInCodex" || action === "resumeCodex") {
-            onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path, action);
+            openRow(rowMenu.item, { codexAction: action });
             return;
         }
         if (action === "open") {
-            onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path);
+            openRow(rowMenu.item);
             return;
         }
         if (
@@ -325,7 +332,7 @@ export function WorktreesDialog({
                                     onFocus={() => setSelectedKey(getWorktreeKey(item))}
                                     onClick={(event) => {
                                         setSelectedKey(getWorktreeKey(item));
-                                        if (event.detail >= 2) onOpen(item.repoRoot, worktree.path);
+                                        if (event.detail >= 2) openRow(item);
                                     }}
                                     onContextMenu={(event) => {
                                         event.preventDefault();
@@ -365,7 +372,7 @@ export function WorktreesDialog({
                                                     title="Choose a Codex chat"
                                                     onClick={event => {
                                                         event.stopPropagation();
-                                                        onOpen(item.repoRoot, worktree.path, "resumeCodex", "picker");
+                                                        openRow(item, { codexAction: "resumeCodex", resumeTarget: "picker" });
                                                     }}>
                                                     <LuMessageSquare size={12} aria-hidden="true" /> {chats.count}
                                                 </button>
@@ -373,7 +380,7 @@ export function WorktreesDialog({
                                                     aria-label={`Resume Codex chat: ${chats.title}`}
                                                     onClick={event => {
                                                         event.stopPropagation();
-                                                        onOpen(item.repoRoot, worktree.path, "resumeCodex", { threadId: chats.threadId });
+                                                        openRow(item, { codexAction: "resumeCodex", resumeTarget: { threadId: chats.threadId } });
                                                     }}>
                                                     {chats.title}
                                                 </button>
@@ -386,7 +393,7 @@ export function WorktreesDialog({
                                             type="button"
                                             onClick={(event) => {
                                                 event.stopPropagation();
-                                                onOpen(item.repoRoot, worktree.path);
+                                                openRow(item);
                                             }}
                                             style={ROW_OPEN_BUTTON_STYLE}
                                         >
@@ -470,6 +477,7 @@ export function WorktreesDialog({
                                         onDelete(
                                             confirmItem.repoRoot,
                                             confirmItem.worktree.path,
+                                            confirmItem.worktree.marker,
                                         );
                                     }}
                                     disabled={pendingDeleteKey === getWorktreeKey(confirmItem)}

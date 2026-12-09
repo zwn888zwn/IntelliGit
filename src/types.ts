@@ -1,5 +1,7 @@
 export interface Branch {
     name: string;
+    /** Git's short display name can contain a disambiguating prefix such as heads/. */
+    refName?: string;
     hash: string;
     isRemote: boolean;
     isCurrent: boolean;
@@ -35,6 +37,7 @@ export interface RepositoryContextInfo {
 
 export interface GitWorktree {
     path: string;
+    marker?: string;
     head?: string;
     branch?: string;
     detached: boolean;

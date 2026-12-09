@@ -1,37 +1,10 @@
 // Shared file operation utilities used by extension host and view providers.
 
-import * as path from "path";
 import * as vscode from "vscode";
 import type { GitOps } from "../git/operations";
-import { decodeGitQuotedPath } from "../git/pathEncoding";
 import { getErrorMessage, isUntrackedPathspecError } from "./errors";
 
-/**
- * Validate that a relative file path stays inside the repo root.
- * Rejects absolute paths, '..' traversal, and empty strings.
- * Returns the normalized relative path or throws.
- */
-export function assertRepoRelativePath(filePath: string): string {
-    const decodedPath = decodeGitQuotedPath(filePath);
-    if (!decodedPath || path.isAbsolute(decodedPath)) {
-        throw new Error(`Rejected non-relative path: ${filePath}`);
-    }
-    if (decodedPath.includes("\0") || decodedPath.includes("\r") || decodedPath.includes("\n")) {
-        throw new Error(`Rejected path containing control characters: ${filePath}`);
-    }
-    const normalized = path.normalize(decodedPath);
-    if (normalized === ".") {
-        throw new Error(`Rejected repo root path: ${filePath}`);
-    }
-    const segments = normalized.split(path.sep);
-    if (segments.some((seg) => seg === "..")) {
-        throw new Error(`Rejected path escaping repo root: ${filePath}`);
-    }
-    // Always return forward-slash paths for git compatibility.
-    // path.normalize converts '/' to '\' on Windows, which breaks
-    // git object lookups like "git show HEAD:src\file.ts".
-    return normalized.split(path.sep).join("/");
-}
+export { assertGitRelativePath as assertRepoRelativePath } from "../git/pathEncoding";
 
 /**
  * Delete a file via git rm, falling back to filesystem delete for untracked files.

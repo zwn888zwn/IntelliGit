@@ -113,6 +113,7 @@ export interface WorktreeGroupMenu { id: string; names: string[] }
 export type WorktreeGroups = Record<string, WorktreeGroupMenu[]>;
 
 export interface WorktreePathPayload {
+    marker?: string;
     groupId?: string;
     resumeTarget?: CodexResumeTarget;
     codexAction?: "openInCodex" | "openGroupInCodex" | "resumeCodex";

@@ -49,8 +49,7 @@ it.each([false, true])("reports the actual Merge outcome (conflicting: %s)", asy
     const repository = { root, executor, gitOps, uri: { fsPath: root } as vscode.Uri, info: { root, name: "fixture", repoId: ".", color: "#888" } };
     const openConflictSession = vi.fn();
     const merge = createBranchCommands({
-        executor, gitOps, requireCurrentRepository: () => repository, getCurrentBranches: () => [],
-        getCurrentBranchName: () => "main", openConflictSession, refreshConflictUi: vi.fn(), finalizeMergeIfReady: vi.fn(),
+        requireRepository: () => repository, openConflictSession, refreshConflictUi: vi.fn(), finalizeMergeIfReady: vi.fn(),
     }).find(command => command.id === "intelligit.mergeIntoCurrent")!;
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce("Merge" as never);
     await merge.handler({ branch: { name: "topic", hash: git("rev-parse", "topic"), isRemote: false, isCurrent: false, ahead: 0, behind: 0 } });
@@ -69,7 +68,7 @@ it.each([false, true])("reports the actual Merge outcome (conflicting: %s)", asy
 
 function drop(hash: string) {
     return handleCommitContextAction({ action: "dropCommit", hash, executor, gitOps, repoRoot: root,
-        currentBranches: [], refreshAll: vi.fn(), editHistoryMessage: vi.fn() });
+        refreshAll: vi.fn(), editHistoryMessage: vi.fn() });
 }
 
 it.each([false, true])("drops a commit from the checked-out branch (tip: %s)", async atTip => {
@@ -96,7 +95,7 @@ it("keeps both branches intact when checkout changes during confirmation", async
 
 function undo(hash: string) {
     return handleCommitContextAction({ action: "undoCommit", hash, executor, gitOps, repoRoot: root,
-        currentBranches: [], refreshAll: vi.fn(), editHistoryMessage: vi.fn() });
+        refreshAll: vi.fn(), editHistoryMessage: vi.fn() });
 }
 
 it("undoes a local suffix without modifying the index or the worktree", async () => {

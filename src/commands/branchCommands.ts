@@ -4,8 +4,7 @@
 
 import * as vscode from "vscode";
 import { readBranchTracking } from "../git/branchTracking";
-import { GitExecutor } from "../git/executor";
-import { GitOps, UpstreamPushDeclinedError } from "../git/operations";
+import { UpstreamPushDeclinedError } from "../git/operations";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
 import type { Branch } from "../types";
 import { getErrorMessage, isBranchNotFullyMergedError } from "../utils/errors";
@@ -16,16 +15,13 @@ import {
     getCheckedOutBranchName,
     getLocalBranchMergeStatusForDelete,
     isValidBranchName,
+    readCheckoutHead,
     resolveRemoteDeleteTarget,
     showDeletedBranchActions,
 } from "../services/gitHelpers";
 
 export interface BranchCommandDeps {
-    requireCurrentRepository: () => RepositoryEntry;
-    executor: GitExecutor;
-    gitOps: GitOps;
-    getCurrentBranchName: () => string | undefined;
-    getCurrentBranches: () => Branch[];
+    requireRepository: (root?: string) => RepositoryEntry;
     openConflictSession: (labels?: {
         repository?: RepositoryEntry;
         sourceBranch?: string;
@@ -35,9 +31,11 @@ export interface BranchCommandDeps {
     finalizeMergeIfReady: (repository: RepositoryEntry) => Promise<boolean>;
 }
 
+export interface BranchCommandItem { branch?: Branch; repoRoot?: string }
+
 export interface BranchCommandEntry {
     id: string;
-    handler: (item: { branch?: Branch }) => Promise<void>;
+    handler: (item: BranchCommandItem) => Promise<void>;
 }
 
 /** Returns false when the merge must be finished in the conflicts panel. */
@@ -66,15 +64,17 @@ export async function updateBranchFromUpstream(
     refreshConflictUi: BranchCommandDeps["refreshConflictUi"],
 ): Promise<boolean> {
     const { executor, gitOps } = repository;
-    const name = branch.name;
+    const name = branch.refName ?? branch.name;
+    const currentBranch = () => getCheckedOutBranchName(executor);
+    const isCurrent = await currentBranch() === name;
+    const upstreamRef = `refs/heads/${tracked.remoteBranch}`;
     await executor.run([
         "fetch", tracked.remote,
-        branch.isCurrent ? tracked.remoteBranch : `${tracked.remoteBranch}:${name}`,
+        isCurrent ? upstreamRef : `${upstreamRef}:refs/heads/${name}`,
         "--recurse-submodules=no", "--progress", "--prune",
     ]);
-    if (!branch.isCurrent) return true;
+    if (!isCurrent) return true;
 
-    const currentBranch = async () => (await executor.run(["branch", "--show-current"])).trim();
     if (await currentBranch() !== name) throw new Error("The checked-out branch changed. Run Update again.");
     const incoming = (await executor.run(["rev-parse", "--verify", "FETCH_HEAD"])).trim();
     let head: string;
@@ -120,10 +120,6 @@ export async function updateBranchFromUpstream(
 
 export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntry[] {
     const {
-        executor,
-        gitOps,
-        getCurrentBranchName,
-        getCurrentBranches,
         openConflictSession,
         refreshConflictUi,
         finalizeMergeIfReady,
@@ -154,14 +150,15 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         return true;
     };
 
-    return [
+    const commands: { id: string; handler: (item: BranchCommandItem, repository: RepositoryEntry) => Promise<void> }[] = [
         {
             id: "intelligit.checkout",
-            handler: async (item) => {
+            handler: async (item, repository) => {
+                const { executor, gitOps } = repository;
                 const branch = item.branch;
                 if (!branch) return;
                 try {
-                    const checkedOut = await checkoutBranch(branch, getCurrentBranches(), executor);
+                    const checkedOut = await checkoutBranch(branch, branch.isRemote ? await gitOps.getBranches() : [], executor);
                     vscode.window.showInformationMessage(`Checked out ${checkedOut}`);
                     await vscode.commands.executeCommand("intelligit.refresh");
                 } catch (err) {
@@ -172,9 +169,12 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.newBranchFrom",
-            handler: async (item) => {
-                const base = item.branch?.name;
-                if (!base) return;
+            handler: async (item, repository) => {
+                const { executor } = repository;
+                const branch = item.branch;
+                if (!branch) return;
+                const base = branch.name;
+                const baseRef = `refs/${branch.isRemote ? "remotes" : "heads"}/${branch.refName ?? base}`;
                 const newName = await vscode.window.showInputBox({
                     prompt: `New branch from ${base}`,
                     value: base,
@@ -189,7 +189,7 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                     return;
                 }
                 try {
-                    await executor.run(["checkout", "-b", newName, base]);
+                    await executor.run(["checkout", "--no-track", "-b", newName, baseRef]);
                     vscode.window.showInformationMessage(`Created and checked out ${newName}`);
                     await vscode.commands.executeCommand("intelligit.refresh");
                 } catch (err) {
@@ -200,16 +200,17 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.checkoutAndRebase",
-            handler: async (item) => {
+            handler: async (item, repository) => {
+                const { executor, gitOps } = repository;
                 const branch = item.branch;
                 if (!branch) return;
-                const onto = getCurrentBranchName();
+                const onto = await getCheckedOutBranchName(executor);
                 if (!onto) {
                     vscode.window.showErrorMessage("No current branch found.");
                     return;
                 }
                 try {
-                    const checkedOut = await checkoutBranch(branch, getCurrentBranches(), executor);
+                    const checkedOut = await checkoutBranch(branch, branch.isRemote ? await gitOps.getBranches() : [], executor);
                     if (checkedOut === onto) {
                         vscode.window.showInformationMessage(
                             `${checkedOut} is already the current branch.`,
@@ -229,9 +230,11 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.rebaseCurrentOnto",
-            handler: async (item) => {
+            handler: async (item, repository) => {
+                const { executor } = repository;
                 const name = item.branch?.name;
                 if (!name) return;
+                const head = await readCheckoutHead(executor);
                 const confirm = await vscode.window.showWarningMessage(
                     `Rebase current branch onto ${name}?`,
                     { modal: true },
@@ -239,6 +242,9 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                 );
                 if (confirm !== "Rebase") return;
                 try {
+                    if (await readCheckoutHead(executor) !== head) {
+                        throw new Error("The checked-out branch or commit changed. Run Rebase again.");
+                    }
                     await executor.run(["rebase", name]);
                     vscode.window.showInformationMessage(`Rebased onto ${name}`);
                     await vscode.commands.executeCommand("intelligit.refresh");
@@ -250,19 +256,21 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.mergeIntoCurrent",
-            handler: async (item) => {
+            handler: async (item, repository) => {
                 const name = item.branch?.name;
                 if (!name) return;
                 try {
-                    const repository = deps.requireCurrentRepository();
-                    const currentBranch = async () => (await repository.executor.run(["branch", "--show-current"])).trim();
-                    const target = await currentBranch();
+                    const { executor } = repository;
+                    const head = await readCheckoutHead(executor);
+                    const target = await getCheckedOutBranchName(executor);
                     if (await continueExistingMergeIfNeeded(repository, name, target || undefined)) return;
                     const confirm = await vscode.window.showWarningMessage(
                         `Merge ${name} into ${target || "HEAD"}?`, { modal: true }, "Merge",
                     );
                     if (confirm !== "Merge") return;
-                    if (await currentBranch() !== target) throw new Error("The checked-out branch changed. Run Merge again.");
+                    if (await readCheckoutHead(executor) !== head) {
+                        throw new Error("The checked-out branch or commit changed. Run Merge again.");
+                    }
                     if (!await mergeBranchIntoCurrent(repository, name, target || undefined, openConflictSession)) {
                         await refreshConflictUi();
                         return;
@@ -277,12 +285,11 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.updateBranch",
-            handler: async (item) => {
+            handler: async (item, repository) => {
                 const branch = item.branch;
-                const name = branch?.name;
-                if (!name || branch?.isRemote) return;
+                if (!branch || branch.isRemote) return;
+                const name = branch.refName ?? branch.name;
                 try {
-                    const repository = deps.requireCurrentRepository();
                     const { upstream } = await readBranchTracking(repository.executor, name);
                     if (!upstream) throw new Error(`No tracked remote branch configured for '${name}'.`);
                     const updated = await runWithNotificationProgress(`Updating ${name}...`, () =>
@@ -299,13 +306,12 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.pushBranch",
-            handler: async (item) => {
+            handler: async (item, repository) => {
                 const branch = item.branch;
                 if (!branch || branch.isRemote) return;
                 try {
-                    const repository = deps.requireCurrentRepository();
                     const pushOutput = await runWithNotificationProgress(`Pushing ${branch.name}...`, () =>
-                        repository.gitOps.push(branch.name),
+                        repository.gitOps.push(branch.refName ?? branch.name),
                     );
                     await showPushSuccessWithRequestLink(`Pushed ${branch.name}`, pushOutput);
                     await vscode.commands.executeCommand("intelligit.refresh");
@@ -318,8 +324,9 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.renameBranch",
-            handler: async (item) => {
-                const name = item.branch?.name;
+            handler: async (item, repository) => {
+                const { executor } = repository;
+                const name = item.branch?.refName ?? item.branch?.name;
                 if (!name) return;
                 const newName = await vscode.window.showInputBox({
                     prompt: `Rename ${name} to`,
@@ -344,15 +351,16 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         },
         {
             id: "intelligit.deleteBranch",
-            handler: async (item) => {
+            handler: async (item, repository) => {
+                const { executor } = repository;
                 const branch = item.branch;
                 if (!branch) return;
-                const name = branch.name;
+                const name = branch.refName ?? branch.name;
                 if (!name) return;
                 const isRemote = !!branch.isRemote;
                 const checkedOutBranch = isRemote
                     ? null
-                    : await getCheckedOutBranchName(executor, getCurrentBranches());
+                    : await getCheckedOutBranchName(executor);
 
                 if (!isRemote && checkedOutBranch && checkedOutBranch === name) {
                     await vscode.window.showWarningMessage(
@@ -362,6 +370,12 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                     );
                     return;
                 }
+
+                const readTip = async () => (await executor.run(["rev-parse", "--verify", `refs/heads/${name}`])).trim();
+                const originalTip = isRemote ? null : await readTip();
+                const assertSameTip = async () => {
+                    if (await readTip() !== originalTip) throw new Error(`Branch '${name}' changed. Run Delete again.`);
+                };
 
                 let confirmLabel = "Delete";
                 let confirmMessage = `Delete branch ${name}?`;
@@ -389,6 +403,12 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                     confirmLabel,
                 );
                 if (confirm !== confirmLabel) return;
+                // Capture configured tracking while the branch still exists. A shortened
+                // display ref can carry a disambiguating prefix or a slash in the remote name.
+                const upstream = !isRemote && branch.upstream
+                    ? (await readBranchTracking(executor, name)).upstream
+                    : null;
+                const tracked = upstream?.remote === "." ? null : upstream;
                 try {
                     if (isRemote) {
                         const target = resolveRemoteDeleteTarget(branch);
@@ -403,9 +423,10 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                             async () => {
                                 await executor.run([
                                     "push",
-                                    target.remote,
                                     "--delete",
-                                    target.remoteBranch,
+                                    "--",
+                                    target.remote,
+                                    `refs/heads/${target.remoteBranch}`,
                                 ]);
                             },
                         );
@@ -414,10 +435,11 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                         );
                         await vscode.commands.executeCommand("intelligit.refresh");
                     } else {
+                        await assertSameTip();
                         const forceDelete = confirmLabel === "Delete Anyway";
                         await executor.run(["branch", forceDelete ? "-D" : "-d", name]);
                         await vscode.commands.executeCommand("intelligit.refresh");
-                        await showDeletedBranchActions(branch, executor);
+                        await showDeletedBranchActions({ ...branch, hash: originalTip ?? branch.hash }, executor, tracked);
                     }
                 } catch (err) {
                     if (!isRemote && isBranchNotFullyMergedError(err)) {
@@ -428,9 +450,10 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                         );
                         if (forceConfirm !== "Delete Anyway") return;
                         try {
+                            await assertSameTip();
                             await executor.run(["branch", "-D", name]);
                             await vscode.commands.executeCommand("intelligit.refresh");
-                            await showDeletedBranchActions(branch, executor);
+                            await showDeletedBranchActions({ ...branch, hash: originalTip ?? branch.hash }, executor, tracked);
                         } catch (forceErr) {
                             const msg = getErrorMessage(forceErr);
                             vscode.window.showErrorMessage(`Delete failed: ${msg}`);
@@ -443,4 +466,15 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
             },
         },
     ];
+    return commands.map(({ id, handler }) => ({
+        id,
+        async handler(item) {
+            if (!item.branch) return;
+            try {
+                await handler(item, deps.requireRepository(item.repoRoot));
+            } catch (error) {
+                vscode.window.showErrorMessage(getErrorMessage(error));
+            }
+        },
+    }));
 }

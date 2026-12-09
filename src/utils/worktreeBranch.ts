@@ -2,12 +2,11 @@ import type { Branch, GitWorktree } from "../types";
 
 export function resolveRemoteBranchTarget(branch: Branch) {
     if (!branch.isRemote) return null;
-    const remote = branch.remote || branch.name.split("/")[0];
+    const name = branch.refName ?? branch.name;
+    const remote = branch.remote || name.split("/")[0];
     if (!remote) return null;
     const prefix = `${remote}/`;
-    const remoteBranch = branch.name.startsWith(prefix)
-        ? branch.name.slice(prefix.length)
-        : branch.name.split("/").slice(1).join("/");
+    const remoteBranch = name.startsWith(prefix) ? name.slice(prefix.length) : name.split("/").slice(1).join("/");
     if (!remoteBranch) return null;
     return { remote, remoteBranch };
 }
@@ -15,8 +14,8 @@ export function resolveRemoteBranchTarget(branch: Branch) {
 /** The default worktree always checks out a local branch. */
 export function defaultWorktreeCheckout(branch: Branch, branches: Branch[], worktrees: GitWorktree[]) {
     const remote = resolveRemoteBranchTarget(branch);
-    const name = remote?.remoteBranch ?? branch.name;
-    const existing = branch.isRemote ? branches.find(item => !item.isRemote && item.name === name) : branch;
+    const name = remote?.remoteBranch ?? branch.refName ?? branch.name;
+    const existing = branch.isRemote ? branches.find(item => !item.isRemote && (item.refName ?? item.name) === name) : branch;
     const occupied = worktrees.find(tree => tree.branch === name);
     let error: string | undefined;
     if (branch.isRemote && !remote) {

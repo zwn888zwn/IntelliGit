@@ -879,21 +879,20 @@ describe("GitOps", () => {
     });
 
     describe("push", () => {
-        it("pushes the selected branch only to its configured upstream, including a different branch name", async () => {
+        it("requires confirmation before pushing to a differently named branch", async () => {
             const executor = createMockExecutor({ "for-each-ref": ["refs/heads/fix", "origin", "refs/heads/team/review", ""].join("\0") });
-            const confirm = vi.fn();
-            await new GitOps(executor, confirm).push("fix");
-            expect(confirm).not.toHaveBeenCalled();
-            expect(executor.runWithStderr).toHaveBeenCalledWith(["push", "origin", "refs/heads/fix:refs/heads/team/review"]);
+            await expect(new GitOps(executor).push("fix")).rejects.toBeInstanceOf(UpstreamPushDeclinedError);
+            expect(executor.runWithStderr).not.toHaveBeenCalledWith(expect.arrayContaining(["push"]));
         });
 
-        it("respects a separately configured push remote for Commit and Push", async () => {
+        it.each([undefined, "main"])("pushes only the selected branch to a separately configured remote (%s)", async selected => {
             const executor = createMockExecutor({
                 "branch --show-current": "main",
-                "for-each-ref": ["refs/heads/main", "upstream", "refs/heads/main", "fork"].join("\0"),
+                "for-each-ref": ["refs/heads/main", "upstream", "refs/heads/main", ""].join("\0"),
+                "branch.main.pushRemote": "fork",
             });
-            await new GitOps(executor).push();
-            expect(executor.runWithStderr).toHaveBeenLastCalledWith(["push"]);
+            await new GitOps(executor).push(selected);
+            expect(executor.runWithStderr).toHaveBeenLastCalledWith(["push", "--", "fork", "refs/heads/main:refs/heads/main"]);
         });
 
         it("confirms the exact first push target before writing even with autoSetupRemote enabled", async () => {
@@ -918,18 +917,80 @@ describe("GitOps", () => {
                 await expect(ops.push()).rejects.toBeInstanceOf(UpstreamPushDeclinedError);
                 expect(confirm).toHaveBeenCalledWith("origin", "fix");
                 expect((await git(["--git-dir", remote, "for-each-ref", "--format=%(refname:short)"])).trim()).toBe("team/fix");
+                confirm.mockImplementationOnce(async () => {
+                    await commit("test: ✅ Advance the branch while push confirmation is open");
+                    return true;
+                });
+                await expect(ops.push()).rejects.toThrow("changed while confirming");
+                expect((await git(["--git-dir", remote, "for-each-ref", "--format=%(refname:short)"])).trim()).toBe("team/fix");
                 confirm.mockResolvedValue(true);
                 await ops.push();
                 expect((await git(["rev-parse", "--abbrev-ref", "@{upstream}"])).trim()).toBe("origin/fix");
                 await commit("C");
                 await ops.push();
-                expect(confirm).toHaveBeenCalledTimes(2);
+                expect(confirm).toHaveBeenCalledTimes(3);
                 expect((await git(["--git-dir", remote, "rev-parse", "refs/heads/fix"])).trim()).toBe((await git(["rev-parse", "HEAD"])).trim());
                 expect((await git(["--git-dir", remote, "rev-parse", "refs/heads/team/fix"])).trim()).toBe(before);
             } finally {
                 await fs.promises.rm(root, { recursive: true, force: true });
             }
         });
+    });
+
+    it("pushes a linked checkout to its fork without updating another matching branch", async () => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-fork-push-"));
+        try {
+            const repo = await fs.promises.mkdtemp(path.join(root, "repo-"));
+            const base = new GitExecutor(repo);
+            await base.run(["init", "-qb", "main"]);
+            await base.run(["config", "core.hooksPath", path.join(root, "empty-hooks")]);
+            const commit = (executor: GitExecutor, subject: string) => executor.run([
+                "-c", "commit.gpgsign=false", "-c", "user.email=test@example.invalid", "-c", "user.name=Test",
+                "commit", "--allow-empty", "-qm", subject,
+            ]);
+            await commit(base, "base");
+            const fork = path.join(root, "fork");
+            const origin = path.join(root, "origin");
+            for (const [remote, directory] of [["fork", fork], ["origin", origin]]) {
+                await base.run(["init", "--bare", "-q", directory]);
+                await base.run(["remote", "add", remote, directory]);
+                await base.run(["push", remote, "HEAD:refs/heads/main", "HEAD:refs/heads/topic"]);
+            }
+            await base.run(["config", "push.default", "matching"]);
+            const location = path.join(root, "topic");
+            await base.run(["worktree", "add", "--track", "-b", "topic", location, "origin/topic"]);
+            const linked = new GitExecutor(location, true);
+            await linked.run(["config", "branch.topic.pushRemote", "fork"]);
+            const original = (await base.run(["rev-parse", "HEAD"])).trim();
+            await commit(base, "unrelated update");
+            for (const branch of [undefined, "topic"]) {
+                await commit(linked, "topic update");
+                await new GitOps(linked).push(branch);
+                expect((await base.run(["--git-dir", fork, "rev-parse", "refs/heads/topic"])).trim())
+                    .toBe((await linked.run(["rev-parse", "HEAD"])).trim());
+                expect((await base.run(["--git-dir", fork, "rev-parse", "refs/heads/main"])).trim()).toBe(original);
+                expect((await base.run(["--git-dir", origin, "rev-parse", "refs/heads/topic"])).trim()).toBe(original);
+                expect((await linked.run(["rev-parse", "--abbrev-ref", "@{upstream}"])).trim()).toBe("origin/topic");
+            }
+            await linked.run(["config", "--unset", "branch.topic.pushRemote"]);
+            await linked.run(["branch", "--set-upstream-to", "origin/main"]);
+            for (const mode of ["current", "matching"]) {
+                await linked.run(["config", "push.default", mode]);
+                await commit(linked, "test: ✅ Advance checkout with a differently named upstream");
+                await new GitOps(linked).push();
+                expect((await base.run(["--git-dir", origin, "rev-parse", "refs/heads/topic"])).trim())
+                    .toBe((await linked.run(["rev-parse", "HEAD"])).trim());
+                expect((await base.run(["--git-dir", origin, "rev-parse", "refs/heads/main"])).trim()).toBe(original);
+            }
+            const published = (await linked.run(["rev-parse", "HEAD"])).trim();
+            await linked.run(["config", "push.default", "upstream"]);
+            await commit(linked, "test: ✅ Keep cross-branch push pending confirmation");
+            await expect(new GitOps(linked).push()).rejects.toBeInstanceOf(UpstreamPushDeclinedError);
+            expect((await base.run(["--git-dir", origin, "rev-parse", "refs/heads/topic"])).trim()).toBe(published);
+            expect((await base.run(["--git-dir", origin, "rev-parse", "refs/heads/main"])).trim()).toBe(original);
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
     });
 
     describe("commitAndPush", () => {
@@ -939,8 +1000,9 @@ describe("GitOps", () => {
             await ops.commitAndPush("msg");
 
             const calls = (executor.run as ReturnType<typeof vi.fn>).mock.calls;
-            expect(calls[0][0]).toEqual(["commit", "-m", "msg"]);
-            expect(calls.at(-1)?.[0]).toEqual(["push", "origin", "refs/heads/main:refs/heads/main"]);
+            expect(calls[0][0]).toEqual(["branch", "--show-current"]);
+            expect(calls[1][0]).toEqual(["commit", "-m", "msg"]);
+            expect(calls.at(-1)?.[0]).toEqual(["push", "--", "origin", "refs/heads/main:refs/heads/main"]);
         });
 
         it("passes selected paths through to commit before push", async () => {
@@ -949,8 +1011,9 @@ describe("GitOps", () => {
             await ops.commitAndPush("msg", false, ["src/a.ts"]);
 
             const calls = (executor.run as ReturnType<typeof vi.fn>).mock.calls;
-            expect(calls[0][0]).toEqual(["--literal-pathspecs", "commit", "-m", "msg", "--only", "--", "src/a.ts"]);
-            expect(calls.at(-1)?.[0]).toEqual(["push", "origin", "refs/heads/main:refs/heads/main"]);
+            expect(calls[0][0]).toEqual(["branch", "--show-current"]);
+            expect(calls[1][0]).toEqual(["--literal-pathspecs", "commit", "-m", "msg", "--only", "--", "src/a.ts"]);
+            expect(calls.at(-1)?.[0]).toEqual(["push", "--", "origin", "refs/heads/main:refs/heads/main"]);
         });
     });
 
@@ -1122,48 +1185,98 @@ describe("GitOps", () => {
             expect(call).toEqual(["stash", "push", "--include-untracked", "-m", "my stash"]);
         });
 
-        it("includes paths when provided", async () => {
+        it("rejects paths outside the worktree before running Git", async () => {
             const executor = createMockExecutor({});
             const ops = new GitOps(executor);
-            await ops.shelveSave(["src/a.ts", "src/b.ts"], "partial");
-
-            const call = (executor.run as ReturnType<typeof vi.fn>).mock.calls[0][0];
-            expect(call).toEqual([
-                "stash",
-                "push",
-                "--include-untracked",
-                "-m",
-                "partial",
-                "--",
-                "src/a.ts",
-                "src/b.ts",
-            ]);
+            await expect(ops.shelveSave(["../outside.txt"])).rejects.toThrow();
+            expect(executor.run).not.toHaveBeenCalled();
         });
 
-        it("keeps the index when requested", async () => {
+        it("keeps the index when stashing the whole worktree", async () => {
             const executor = createMockExecutor({});
             const ops = new GitOps(executor);
-            await ops.shelveSave(["src/a.ts"], "partial", { keepIndex: true });
+            await ops.shelveSave(undefined, "keep staged", { keepIndex: true });
 
-            const call = (executor.run as ReturnType<typeof vi.fn>).mock.calls[0][0];
-            expect(call).toEqual([
-                "stash",
-                "push",
-                "--include-untracked",
-                "-m",
-                "partial",
-                "--keep-index",
-                "--",
-                "src/a.ts",
-            ]);
+            const call = (executor.run as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
+            expect(call).toEqual(["stash", "push", "--include-untracked", "-m", "keep staged", "--keep-index"]);
         });
     });
 
-    it("applies, pops and deletes the selected stash after another stash takes its old index", async () => {
+    it.each([false, true])("stashes only selected files and preserves unrelated staged files (keepIndex=%s)", async (keepIndex) => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-stash-literal-"));
+        try {
+            const git = new GitExecutor(root);
+            await git.run(["init", "-qb", "main"]);
+            await git.run(["config", "core.hooksPath", path.join(root, "empty-hooks")]);
+            for (const file of ["note[1].txt", "note1.txt", '"quoted.txt"', "quoted.txt"]) {
+                await fs.promises.writeFile(path.join(root, file), "base\n");
+            }
+            await git.run(["add", "--all"]);
+            await git.run(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "test: ✅ Initialize file operation fixture"]);
+            await git.run(["config", "user.name", "Fixture"]);
+            await git.run(["config", "user.email", "fixture@example.invalid"]);
+            const linked = path.join(root, "linked");
+            await git.run(["worktree", "add", "-b", "topic", linked]);
+            const checkout = new GitExecutor(linked, true);
+            if (keepIndex) await checkout.run(["config", "core.splitIndex", "true"]);
+            const ops = new GitOps(checkout);
+            for (const file of ["note[1].txt", "note1.txt", '"quoted.txt"', "quoted.txt"]) {
+                await fs.promises.writeFile(path.join(linked, file), "changed\n");
+            }
+            expect((await ops.getStatus()).map(file => file.path)).toEqual(expect.arrayContaining(['"quoted.txt"', "quoted.txt"]));
+            await checkout.run(["--literal-pathspecs", "add", "--", "note1.txt", "note[1].txt"]);
+            await fs.promises.writeFile(path.join(linked, "note[1].txt"), "working change\n");
+            await fs.promises.writeFile(path.join(linked, "new.txt"), "untracked change\n");
+            await ops.shelveSave(["note[1].txt", "new.txt"], "selected", { keepIndex });
+            expect((await checkout.run(["stash", "show", "--include-untracked", "--name-only"])).trim().split("\n").sort())
+                .toEqual(["new.txt", "note[1].txt"]);
+            expect(await checkout.run(["show", "stash@{0}:note[1].txt"])).toBe("working change\n");
+            expect(await checkout.run(["show", "stash@{0}^2:note[1].txt"])).toBe("changed\n");
+            expect(await checkout.run(["show", "stash@{0}^2:note1.txt"])).toBe("base\n");
+            expect((await checkout.run(["diff", "--cached", "--name-only"])).trim().split("\n").sort())
+                .toEqual(keepIndex ? ["note1.txt", "note[1].txt"] : ["note1.txt"]);
+            expect(await fs.promises.readFile(path.join(linked, "note[1].txt"), "utf8")).toBe(keepIndex ? "changed\n" : "base\n");
+            await expect(fs.promises.stat(path.join(linked, "new.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+            expect(await fs.promises.readFile(path.join(linked, "note1.txt"), "utf8")).toBe("changed\n");
+            await ops.deleteFile('"quoted.txt"', true);
+            await expect(fs.promises.stat(path.join(linked, '"quoted.txt"'))).rejects.toThrow();
+            expect(await fs.promises.readFile(path.join(linked, "quoted.txt"), "utf8")).toBe("changed\n");
+            await ops.deleteFile("note[1].txt", true);
+            expect(await fs.promises.readFile(path.join(linked, "note1.txt"), "utf8")).toBe("changed\n");
+            expect(await fs.promises.readFile(path.join(root, "note[1].txt"), "utf8")).toBe("base\n");
+
+            const baseBlob = (await checkout.run(["rev-parse", "HEAD:note1.txt"])).trim();
+            const changedBlob = (await checkout.run(["rev-parse", ":note1.txt"])).trim();
+            await checkout.runWithInput(["update-index", "--index-info"], `0 ${"0".repeat(baseBlob.length)}\tnote1.txt\n` +
+                `100644 ${baseBlob} 1\tnote1.txt\n100644 ${baseBlob} 2\tnote1.txt\n100644 ${changedBlob} 3\tnote1.txt\n`);
+            const conflict = await checkout.run(["ls-files", "--unmerged"]);
+            expect(conflict).toContain("note1.txt");
+            await fs.promises.writeFile(path.join(linked, "note[1].txt"), "another edit\n");
+            await expect(ops.shelveSave(["note[1].txt"])).rejects.toThrow("Resolve merge conflicts");
+            expect(await checkout.run(["ls-files", "--unmerged"])).toBe(conflict);
+            expect(await ops.listShelved()).toHaveLength(1);
+            expect(await fs.promises.readFile(path.join(linked, "note[1].txt"), "utf8")).toBe("another edit\n");
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    for (const format of ["files", "reftable"]) it(`updates the selected shared stash by identity with ${format} refs`, async ({ skip }) => {
         const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-stash-"));
         try {
             const git = new GitExecutor(root);
-            await git.run(["init", "-q"]);
+            if (format === "reftable") {
+                try {
+                    await git.run(["init", "-q", "--ref-format=reftable"]);
+                } catch (error) {
+                    if (!/unknown option [`']?ref-format/.test(String(error))) throw error;
+                    skip();
+                    return;
+                }
+            } else {
+                await git.run(["init", "-q"]);
+            }
             await git.run(["config", "user.name", "Test"]);
             await git.run(["config", "user.email", "test@example.org"]);
             await git.run(["config", "commit.gpgSign", "false"]);
@@ -1173,6 +1286,10 @@ describe("GitOps", () => {
             await git.run(["add", "file"]);
             await git.run(["commit", "-qm", "base"]);
             const ops = new GitOps(git);
+            const linked = path.join(root, "linked");
+            await git.run(["worktree", "add", "-b", "linked", linked]);
+            const checkout = new GitExecutor(linked, true);
+            const linkedOps = new GitOps(checkout);
             const save = async (value: string) => {
                 await fs.promises.writeFile(file, value);
                 await ops.shelveSave(undefined, value);
@@ -1181,17 +1298,37 @@ describe("GitOps", () => {
             const first = await save("first");
             const second = await save("second");
             const third = await save("third");
-            await ops.shelveApply(first);
-            expect(await fs.promises.readFile(file, "utf8")).toBe("first");
-            await git.run(["restore", "file"]);
-            await ops.shelvePop(first);
-            expect(await fs.promises.readFile(file, "utf8")).toBe("first");
+            const linkedFile = path.join(linked, "file");
+            await linkedOps.shelveApply(first);
+            expect(await fs.promises.readFile(linkedFile, "utf8")).toBe("first");
+            await checkout.run(["restore", "file"]);
+            await linkedOps.shelvePop(first);
+            expect(await fs.promises.readFile(linkedFile, "utf8")).toBe("first");
+            expect(await fs.promises.readFile(file, "utf8")).toBe("base");
             await ops.shelveDelete(second);
             await expect(ops.shelveDelete(first)).rejects.toThrow("no longer available");
             expect((await ops.listShelved()).map(entry => entry.hash)).toEqual([third]);
             await fs.promises.writeFile(file, "conflicting edits");
             await expect(ops.shelvePop(third)).rejects.toThrow();
             expect((await ops.listShelved())[0].hash).toBe(third);
+            await git.run(["restore", "file"]);
+            const latest = await save("latest");
+            await ops.shelveDelete(latest);
+            expect((await ops.listShelved()).map(entry => entry.hash)).toEqual([third]);
+            expect((await git.run(["rev-parse", "--verify", "refs/stash"])).trim()).toBe(third);
+
+            const abort = new Error("cancel fixture ref transaction");
+            await expect(git.deleteRefIf("refs/stash", third, async () => {
+                await expect(linkedOps.shelveDelete(third)).rejects.toThrow("Another Git operation");
+                throw abort;
+            })).rejects.toThrow(abort);
+            expect((await ops.listShelved()).map(entry => entry.hash)).toEqual([third]);
+            await git.run(["pack-refs", "--all"]);
+            await linkedOps.shelveDelete(third);
+            expect(await ops.listShelved()).toEqual([]);
+            await expect(git.run(["rev-parse", "--verify", "refs/stash"])).rejects.toThrow();
+            expect((await checkout.run(["branch", "--show-current"])).trim()).toBe("linked");
+            expect((await checkout.run(["rev-parse", "HEAD"])).trim()).toBe((await git.run(["rev-parse", "HEAD"])).trim());
         } finally {
             await fs.promises.rm(root, { recursive: true, force: true });
         }
@@ -1389,8 +1526,8 @@ describe("GitOps", () => {
             await ops.deleteFile("src/b.ts", true);
 
             const calls = (executor.run as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
-            expect(calls).toContainEqual(["rm", "--", "src/a.ts"]);
-            expect(calls).toContainEqual(["rm", "-f", "--", "src/b.ts"]);
+            expect(calls).toContainEqual(["--literal-pathspecs", "rm", "--", "src/a.ts"]);
+            expect(calls).toContainEqual(["--literal-pathspecs", "rm", "-f", "--", "src/b.ts"]);
         });
 
         it("rejects invalid stash indexes", async () => {

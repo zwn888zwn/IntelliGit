@@ -273,15 +273,17 @@ describe("core utilities", () => {
     it("assertRepoRelativePath accepts valid paths and rejects traversal/absolute", async () => {
         vi.doMock("vscode", () => ({}));
         const { assertRepoRelativePath } = await import("../../src/utils/fileOps");
+        const { decodeGitQuotedPath } = await import("../../src/git/pathEncoding");
 
         // Valid relative paths
         expect(assertRepoRelativePath("src/a.ts")).toBe("src/a.ts");
         expect(assertRepoRelativePath("file.txt")).toBe("file.txt");
+        expect(assertRepoRelativePath('"file.txt"')).toBe('"file.txt"');
         expect(assertRepoRelativePath("..env")).toBe("..env");
         expect(assertRepoRelativePath("..foo/bar.ts")).toBe("..foo/bar.ts");
         expect(assertRepoRelativePath(".config/file.ts")).toBe(".config/file.ts");
         expect(
-            assertRepoRelativePath('"docs/\\346\\226\\260\\346\\226\\207\\344\\273\\266.txt"'),
+            assertRepoRelativePath(decodeGitQuotedPath('"docs/\\346\\226\\260\\346\\226\\207\\344\\273\\266.txt"')),
         ).toBe("docs/新文件.txt");
 
         // Traversal — rejected

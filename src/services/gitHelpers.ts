@@ -75,38 +75,27 @@ export function getLocalNameFromRemote(remoteBranchName: string): string {
     return remoteBranchName.split("/").slice(1).join("/");
 }
 
-export async function getCheckedOutBranchName(
-    executor: GitExecutor,
-    currentBranches: Branch[],
-): Promise<string | null> {
+/** Capture both the worktree's commit and its symbolic branch across a dialog. */
+export async function readCheckoutHead(executor: GitExecutor): Promise<string> {
     try {
-        const head = (await executor.run(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-        if (head && head !== "HEAD") return head;
-    } catch {
-        // Fall back to cached branch metadata.
+        return await executor.run(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]);
+    } catch (error) {
+        // An unborn branch still has a symbolic HEAD, but no commit.
+        const branch = await executor.run(["symbolic-ref", "--quiet", "HEAD"]).catch(() => "");
+        if (!branch.trim()) throw error;
+        return "unborn\n" + branch;
     }
-    return currentBranches.find((b) => b.isCurrent)?.name ?? null;
 }
 
-export function resolveTrackedRemoteBranch(
-    branch: Branch,
-): { remote: string; remoteBranch: string } | null {
-    if (branch.upstream && branch.upstream.includes("/")) {
-        const [remote, ...rest] = branch.upstream.split("/");
-        const remoteBranch = rest.join("/");
-        if (remote && remoteBranch) {
-            return { remote, remoteBranch };
-        }
-    }
-
-    return null;
+export async function getCheckedOutBranchName(executor: GitExecutor): Promise<string | null> {
+    return (await executor.run(["branch", "--show-current"])).trim() || null;
 }
 
 export function resolveRemoteDeleteTarget(
     branch: Branch,
 ): { remote: string; remoteBranch: string } | null {
     if (!branch.isRemote) return null;
-    const parts = branch.name.split("/");
+    const parts = (branch.refName ?? branch.name).split("/");
     if (parts.length < 2) return null;
 
     const remote = branch.remote ?? parts[0];
@@ -168,18 +157,19 @@ export async function checkoutBranch(
     executor: GitExecutor,
 ): Promise<string> {
     if (!branch.isRemote) {
-        await executor.run(["checkout", branch.name]);
-        return branch.name;
+        const name = branch.refName ?? branch.name;
+        await executor.run(["checkout", name]);
+        return name;
     }
 
-    const localName = getLocalNameFromRemote(branch.name);
-    const existingLocal = currentBranches.find((b) => !b.isRemote && b.name === localName);
+    const localName = getLocalNameFromRemote(branch.refName ?? branch.name);
+    const existingLocal = currentBranches.find((b) => !b.isRemote && (b.refName ?? b.name) === localName);
     if (existingLocal) {
-        await executor.run(["checkout", existingLocal.name]);
-        return existingLocal.name;
+        await executor.run(["checkout", localName]);
+        return localName;
     }
 
-    await executor.run(["checkout", "--track", branch.name]);
+    await executor.run(["checkout", "--track", branch.refName ? `refs/remotes/${branch.refName}` : branch.name]);
     return localName;
 }
 
@@ -219,7 +209,7 @@ export async function getLocalBranchMergeStatusForDelete(
 ): Promise<{ merged: boolean; target: string }> {
     const target = currentBranchName?.trim() || "HEAD";
     try {
-        await executor.run(["merge-base", "--is-ancestor", branchName, target]);
+        await executor.run(["merge-base", "--is-ancestor", `refs/heads/${branchName}`, "HEAD"]);
         return { merged: true, target };
     } catch {
         return { merged: false, target };
@@ -229,10 +219,10 @@ export async function getLocalBranchMergeStatusForDelete(
 export async function showDeletedBranchActions(
     branch: Branch,
     executor: GitExecutor,
+    tracked: { remote: string; remoteBranch: string } | null,
 ): Promise<void> {
     const restoreLabel = "Restore";
     const deleteTrackedLabel = "Delete Tracked Branch";
-    const tracked = resolveTrackedRemoteBranch(branch);
     const buttons = tracked ? [restoreLabel, deleteTrackedLabel] : [restoreLabel];
     const action = await vscode.window.showInformationMessage(
         `Deleted: ${branch.name}`,
@@ -247,7 +237,7 @@ export async function showDeletedBranchActions(
             return;
         }
         try {
-            await executor.run(["branch", branch.name, branch.hash]);
+            await executor.run(["branch", branch.refName ?? branch.name, branch.hash]);
             vscode.window.showInformationMessage(`Restored ${branch.name}`);
             await vscode.commands.executeCommand("intelligit.refresh");
         } catch (error) {
@@ -269,7 +259,7 @@ export async function showDeletedBranchActions(
             await runWithNotificationProgress(
                 `Deleting tracked branch ${tracked.remote}/${tracked.remoteBranch}...`,
                 async () => {
-                    await executor.run(["push", tracked.remote, "--delete", tracked.remoteBranch]);
+                    await executor.run(["push", "--delete", "--", tracked.remote, `refs/heads/${tracked.remoteBranch}`]);
                 },
             );
             vscode.window.showInformationMessage(

@@ -1,9 +1,10 @@
 import * as fs from "fs";
 import * as path from "path";
 import { tmpdir } from "os";
-import { readBranchTracking, firstPushRemote } from "./branchTracking";
+import { resolveBranchPush } from "./branchTracking";
+import { dropStash, saveSelectedStash, stashRefFormat } from "./stash";
 import { GitExecutor } from "./executor";
-import { decodeGitQuotedPath } from "./pathEncoding";
+import { assertGitRelativePath, decodeGitQuotedPath } from "./pathEncoding";
 import type {
     Branch,
     BranchTrackingPreview,
@@ -76,25 +77,6 @@ function assertStashIndex(index: number): void {
     }
 }
 
-function assertGitRelativePath(filePath: string): string {
-    const decodedPath = decodeGitQuotedPath(filePath);
-    if (!decodedPath || path.isAbsolute(decodedPath)) {
-        throw new Error(`Rejected non-relative path: ${filePath}`);
-    }
-    if (decodedPath.includes("\0") || decodedPath.includes("\r") || decodedPath.includes("\n")) {
-        throw new Error(`Rejected path containing control characters: ${filePath}`);
-    }
-    const normalized = path.normalize(decodedPath);
-    if (normalized === ".") {
-        throw new Error(`Rejected repo root path: ${filePath}`);
-    }
-    const segments = normalized.split(path.sep);
-    if (segments.some((segment) => segment === "..")) {
-        throw new Error(`Rejected path escaping repo root: ${filePath}`);
-    }
-    return normalized.split(path.sep).join("/");
-}
-
 function normalizeGitOutputPath(filePath: string | undefined): string {
     return decodeGitQuotedPath(filePath ?? "");
 }
@@ -150,11 +132,12 @@ export class GitOps {
 
             // Skip symbolic refs like origin/HEAD (refname:short resolves to just "origin")
             if (refname.endsWith("/HEAD")) continue;
+            const actualName = refname.slice(isRemote ? "refs/remotes/".length : "refs/heads/".length);
 
             let remote: string | undefined;
             if (isRemote) {
                 // refname:short for remote is "origin/main", first segment is the remote name
-                remote = name.split("/")[0];
+                remote = actualName.split("/")[0];
             } else if (upstream) {
                 remote = upstream.split("/")[0];
             }
@@ -170,6 +153,7 @@ export class GitOps {
 
             branches.push({
                 name,
+                ...(name === actualName ? {} : { refName: actualName }),
                 hash,
                 isRemote,
                 isCurrent: head === "*",
@@ -502,7 +486,7 @@ export class GitOps {
             const stagedStatus = mapStatusCode(index);
             const unstagedStatus = mapStatusCode(worktree);
 
-            const path = normalizeGitOutputPath(entry.slice(3));
+            const path = entry.slice(3);
             if (!path) continue;
 
             const isRenameOrCopy =
@@ -511,7 +495,7 @@ export class GitOps {
             if (isRenameOrCopy && i + 1 < entries.length) {
                 // In porcelain -z output, rename/copy emits an extra NUL-terminated source path.
                 const source = entries[++i];
-                if (index === "R" || worktree === "R") renamedFrom = normalizeGitOutputPath(source);
+                if (index === "R" || worktree === "R") renamedFrom = source;
             }
 
             const addStatus = (status: WorkingFile["status"] | null, staged: boolean) => {
@@ -891,26 +875,48 @@ export class GitOps {
         return this.executor.runWithStderr(["rebase", "--abort"]);
     }
 
+    async getPushBranch(): Promise<string> {
+        return (await this.executor.run(["branch", "--show-current"])).trim();
+    }
+
     async push(selectedBranch?: string): Promise<string> {
-        const branch = selectedBranch ?? (await this.executor.run(["branch", "--show-current"])).trim();
+        const branch = selectedBranch ?? await this.getPushBranch();
         if (!branch) throw new Error("Check out a local branch before pushing.");
-        const { upstream, pushRemote } = await readBranchTracking(this.executor, branch);
-        const source = `refs/heads/${branch}`;
-        if (upstream) {
-            // Commit and Push also supports Git's separate push remote for fork workflows.
-            if (!selectedBranch && pushRemote && pushRemote !== upstream.remote) {
-                return this.executor.runWithStderr(["push"]);
-            }
-            return this.executor.runWithStderr(["push", upstream.remote, `${source}:refs/heads/${upstream.remoteBranch}`]);
+        const { remote, destination, setUpstream } = await resolveBranchPush(this.executor, branch);
+        const sourceRef = `refs/heads/${branch}`;
+        const needsConfirmation = setUpstream || destination !== branch;
+        const readTip = async () => (await this.executor.run(["rev-parse", "--verify", sourceRef])).trim();
+        const tip = needsConfirmation ? await readTip() : undefined;
+        if (setUpstream && !await this.requestSetUpstreamPush(remote, branch)) throw new UpstreamPushDeclinedError();
+        if (destination !== branch) {
+            const label = "Push to Different Branch";
+            const confirmed = await getVsCodeApi()?.window.showWarningMessage(
+                `Push '${branch}' to '${remote}/${destination}'?`,
+                { modal: true },
+                label,
+            );
+            if (confirmed !== label) throw new UpstreamPushDeclinedError();
         }
-        const remote = await firstPushRemote(this.executor, branch, pushRemote);
-        if (!await this.requestSetUpstreamPush(remote, branch)) throw new UpstreamPushDeclinedError();
-        return this.executor.runWithStderr(["push", "--set-upstream", remote, `${source}:${source}`]);
+        if (needsConfirmation) {
+            const current = await resolveBranchPush(this.executor, branch);
+            if (current.remote !== remote || current.destination !== destination ||
+                current.setUpstream !== setUpstream || await readTip() !== tip) {
+                throw new Error("The branch or push destination changed while confirming. Run Push again.");
+            }
+        }
+        return this.executor.runWithStderr([
+            "push", ...(setUpstream ? ["--set-upstream"] : []), "--", remote,
+            `${sourceRef}:refs/heads/${destination}`,
+        ]);
     }
 
     async commitAndPush(message: string, amend: boolean = false, paths?: string[]): Promise<string> {
+        const branch = await this.getPushBranch();
         await this.commit(message, amend, paths);
-        return this.push();
+        if (!branch || await this.getPushBranch() !== branch) {
+            throw new Error("Committed locally. Push requires the same local branch to remain checked out.");
+        }
+        return this.push(branch);
     }
 
     private async requestSetUpstreamPush(remote: string, branch: string): Promise<boolean> {
@@ -1024,12 +1030,11 @@ export class GitOps {
         options: { keepIndex?: boolean } = {},
     ): Promise<string> {
         const args = ["stash", "push", "--include-untracked", "-m", message];
-        if (options.keepIndex) {
-            args.push("--keep-index");
+        if (paths?.length) {
+            const selected = [...new Set(paths.map(assertGitRelativePath))];
+            return saveSelectedStash(this.executor, args, selected, options.keepIndex === true);
         }
-        if (paths && paths.length > 0) {
-            args.push("--", ...paths);
-        }
+        if (options.keepIndex) args.push("--keep-index");
         return this.executor.run(args);
     }
 
@@ -1040,8 +1045,9 @@ export class GitOps {
     }
 
     async shelvePop(hash: string): Promise<void> {
+        await stashRefFormat(this.executor);
         await this.shelveApply(hash);
-        // Applying can take time. Resolve the reflog position again before removal.
+        // Other worktrees can update the same stash while applying. Remove by hash.
         try {
             await this.shelveDelete(hash);
         } catch (error) {
@@ -1072,8 +1078,7 @@ export class GitOps {
     }
 
     async shelveDelete(hash: string): Promise<string> {
-        const { index } = await this.findStash(hash);
-        return this.executor.run(["stash", "drop", `stash@{${index}}`]);
+        return dropStash(this.executor, hash);
     }
 
     async getShelvedFiles(index: number, hash?: string): Promise<WorkingFile[]> {
@@ -1294,8 +1299,7 @@ export class GitOps {
     }
 
     async deleteFile(filePath: string, force: boolean = false): Promise<void> {
-        const args = force ? ["rm", "-f", "--", filePath] : ["rm", "--", filePath];
-        await this.executor.run(args);
+        await this.executor.run(["--literal-pathspecs", "rm", ...(force ? ["-f"] : []), "--", assertGitRelativePath(filePath)]);
     }
 
     private resolveGitDir(repoRoot: string): string {

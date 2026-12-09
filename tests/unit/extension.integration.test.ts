@@ -207,6 +207,7 @@ const defaultExecutorRunImpl = async (args: string[]) => {
     if (args.join(" ") === "branch --show-current") return "main";
     if (args.join(" ") === "symbolic-ref --quiet HEAD") return "refs/heads/main";
     if (args.join(" ") === "rev-parse --verify FETCH_HEAD") return "cab12345";
+    if (args[0] === "rev-parse" && args[1] === "--verify" && args[2]?.startsWith("refs/heads/")) return "a1b2c3d4";
     if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return "main";
     if (args[0] === "rev-parse" && args[1] === "--short") return args[2]?.slice(0, 7) ?? "feed123";
     if (args[0] === "rev-parse" && args[1] === "HEAD") return "feed1234";
@@ -221,7 +222,7 @@ const defaultExecutorRunImpl = async (args: string[]) => {
         if (hash === "deadbee") return `${hash} parent1 parent2`;
         return `${hash} parent1`;
     }
-    if (args[0] === "merge-base" && args.includes("feature-unmerged")) {
+    if (args[0] === "merge-base" && args.includes("refs/heads/feature-unmerged")) {
         throw new Error("not ancestor");
     }
     if (args[0] === "branch" && args[1] === "-d" && args[2] === "feature-force") {
@@ -445,14 +446,14 @@ class MockCommitGraphViewProvider {
     async emitCreateWorktree(payload: Record<string, unknown>): Promise<void> {
         await this.createWorktreeEmitter.fireAsync(payload);
     }
-    async emitOpenWorktree(payload: { repoRoot: string; path: string }): Promise<void> {
+    async emitOpenWorktree(payload: { repoRoot: string; path: string; marker?: string; codexAction?: string }): Promise<void> {
         await this.openWorktreeEmitter.fireAsync(payload);
     }
-    async emitDeleteWorktree(payload: { repoRoot: string; path: string }): Promise<void> {
+    async emitDeleteWorktree(payload: { repoRoot: string; path: string; marker?: string }): Promise<void> {
         await this.deleteWorktreeEmitter.fireAsync(payload);
     }
-    emitCommitAction(payload: { action: string; hash: string }): void {
-        this.commitActionEmitter.fire(payload);
+    emitCommitAction(payload: { action: string; hash: string; repoRoot?: string }): Promise<void> {
+        return this.commitActionEmitter.fireAsync(payload);
     }
     emitOpenCommitFileDiff(payload: { commitHash: string; filePath: string }): void {
         this.openCommitFileDiffEmitter.fire(payload);
@@ -1638,14 +1639,16 @@ describe("extension integration", () => {
         } as unknown as MockExtensionContext;
         await activate(context);
 
+        executorRun.mockImplementation(async args =>
+            args.join(" ") === "branch --show-current" ? "another" : defaultExecutorRunImpl(args));
         await registeredCommands.get("intelligit.updateBranch")?.({
-            branch: { name: "main", isRemote: false, isCurrent: false, remote: "origin" },
+            branch: { name: "main", isRemote: false, isCurrent: true, remote: "origin" },
         });
 
         expect(executorRun).toHaveBeenCalledWith([
             "fetch",
             "origin",
-            "main:main",
+            "refs/heads/main:refs/heads/main",
             "--recurse-submodules=no",
             "--progress",
             "--prune",
@@ -1660,7 +1663,7 @@ describe("extension integration", () => {
         );
     });
 
-    it("updates current local branch by fetching and fast-forwarding FETCH_HEAD", async () => {
+    it("updates the current branch from the toolbar without relying on branch metadata", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
@@ -1668,14 +1671,12 @@ describe("extension integration", () => {
         } as unknown as MockExtensionContext;
         await activate(context);
 
-        await registeredCommands.get("intelligit.updateBranch")?.({
-            branch: { name: "main", isRemote: false, isCurrent: true },
-        });
+        await latestCommitGraphProvider!.emitBranchPopupAction({ action: "updateProject", root: "/repo-a" });
 
         expect(executorRun).toHaveBeenCalledWith([
             "fetch",
             "origin",
-            "main",
+            "refs/heads/main",
             "--recurse-submodules=no",
             "--progress",
             "--prune",
@@ -1785,7 +1786,7 @@ describe("extension integration", () => {
         });
         await waitForAsync();
 
-        expect(executorRun).toHaveBeenCalledWith(["worktree", "list", "--porcelain"]);
+        expect(executorRun).toHaveBeenCalledWith(["worktree", "list", "--porcelain", "-z"]);
         expect(latestCommitGraphProvider!.openWorktreeDialog).toHaveBeenCalledWith(
             expect.objectContaining({
                 branch: expect.objectContaining({ name: "main" }),
@@ -1797,6 +1798,21 @@ describe("extension integration", () => {
         expect(executorRun).not.toHaveBeenCalledWith(
             expect.arrayContaining(["worktree", "add"]),
         );
+    });
+
+    it("rejects explicit stale repository targets for branch and commit actions", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        executorRun.mockClear();
+        await latestCommitGraphProvider!.emitBranchAction({
+            action: "checkout", branchName: "main", repoRoot: "/closed-repository",
+        });
+        await latestCommitGraphProvider!.emitCommitAction({
+            action: "checkoutRevision", hash: "a1b2c3d4", repoRoot: "/closed-repository",
+        });
+        expect(executorRun).not.toHaveBeenCalledWith(expect.arrayContaining(["checkout"]));
+        expect(showWarningMessage).toHaveBeenCalledWith("The selected repository is no longer open.");
+        expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("The selected repository is no longer available."));
     });
 
     it("opens the checked-out worktree for a branch action", async () => {
@@ -1864,7 +1880,7 @@ describe("extension integration", () => {
                 ([args]) =>
                     args[0] === "fetch" &&
                     args[1] === "origin" &&
-                    args[2] === "main" &&
+                    args[2] === "refs/heads/main" &&
                     args.includes("--recurse-submodules=no"),
             ),
         ).toHaveLength(2);
@@ -1993,7 +2009,7 @@ describe("extension integration", () => {
         expect(repos[0].branches).toContainEqual(expect.objectContaining({ name: "main", isCurrent: true }));
     });
 
-    it("preflights both Git repos, keeps a partial checkout and opens one workspace after retry", async () => {
+    it.each([false, true])("retries a partial worktree batch only when its previous checkout still matches (%s)", async replaced => {
         const { activate } = await import("../../src/extension");
         const { RepositoryContextService } = await import("../../src/services/RepositoryContextService");
         const { GitExecutor } = await vi.importActual<typeof import("../../src/git/executor")>("../../src/git/executor");
@@ -2037,7 +2053,17 @@ describe("extension integration", () => {
                 expect(partial.errors[server.root]).toBeTruthy();
                 await fs.unlink(lock);
 
+                if (replaced) {
+                    await client.executor.run(["worktree", "remove", clientPath]);
+                    await client.executor.run(["worktree", "add", clientPath, branch]);
+                }
                 await view.batchWorktrees.fireAsync({ id, branch, targets: [targets[1]] });
+                if (replaced) {
+                    expect(view.setBatchWorktreeResult.mock.lastCall![0].message).toContain("A worktree from this batch changed");
+                    await expect(fs.stat(serverPath)).rejects.toMatchObject({ code: "ENOENT" });
+                    expect(executeCommandFallback).not.toHaveBeenCalledWith("vscode.openFolder", expect.anything(), true);
+                    return;
+                }
                 expect(view.setBatchWorktreeResult.mock.lastCall![0]).toMatchObject({
                     opened: true, created: { [server.root]: serverPath, [client.root]: clientPath }, errors: {},
                 });
@@ -2141,7 +2167,7 @@ describe("extension integration", () => {
         });
     });
 
-    it.each(["success", "git failure", "cleanup failure", "dirty forced", "dirty canceled", "force failure", "locked failure", "Finder residue", "force residue", "other files", "empty residue", "replaced path"] as const)(
+    it.each(["success", "git failure", "cleanup failure", "dirty forced", "dirty canceled", "force failure", "locked failure", "Finder residue", "force residue", "other files", "empty residue", "replaced path", "recreated directory", "stale row", "generated", "edited generated"] as const)(
         "cleans up only the deleted worktree workspace: %s",
         async (outcome) => {
             const parent = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-workspace-delete-"));
@@ -2165,6 +2191,24 @@ describe("extension integration", () => {
                     await fs.mkdir(path.join(parent, "outside"));
                     await fs.writeFile(path.join(parent, "outside/.DS_Store"), "keep");
                     await fs.symlink(path.join(parent, "outside"), worktreePath, "dir");
+                }
+                if (outcome !== "replaced path") {
+                    await fs.mkdir(worktreePath, { recursive: true });
+                    await fs.writeFile(path.join(worktreePath, ".git"), "gitdir: fixture");
+                }
+                const { worktreeMarker } = await import("../../src/services/worktreeGroups");
+                const marker = await worktreeMarker(worktreePath).catch(() => undefined);
+                if (outcome === "stale row") {
+                    await fs.rename(path.join(worktreePath, ".git"), path.join(parent, "previous-git-marker"));
+                    await fs.writeFile(path.join(worktreePath, ".git"), "gitdir: replacement");
+                }
+                if (outcome === "generated" || outcome === "edited generated") {
+                    const { copyWorktreeWorkspaceFile } = await import("../../src/services/worktreeService");
+                    const template = path.join(parent, "template.code-workspace");
+                    await fs.writeFile(template, workspaceContent);
+                    await fs.unlink(workspacePath);
+                    await copyWorktreeWorkspaceFile(template, worktreePath, worktreePath);
+                    if (outcome === "edited generated") await fs.appendFile(workspacePath, "// Keep this edit\n");
                 }
                 let registered = true;
                 executorRun.mockImplementation(async (args: string[]) => {
@@ -2190,7 +2234,13 @@ describe("extension integration", () => {
                             }
                             if (outcome === "force failure") throw new Error("Force removal failed");
                         }
+                        if (outcome !== "replaced path") await fs.unlink(path.join(worktreePath, ".git"));
                         registered = false;
+                        if (outcome === "recreated directory") {
+                            await fs.rename(worktreePath, path.join(parent, "old"));
+                            await fs.mkdir(worktreePath);
+                            await fs.writeFile(path.join(worktreePath, ".DS_Store"), "new");
+                        }
                         if (finderResidue) throw new Error("failed to delete: Directory not empty");
                     }
                     return defaultExecutorRunImpl(args);
@@ -2210,8 +2260,28 @@ describe("extension integration", () => {
                 await latestCommitGraphProvider!.emitDeleteWorktree({
                     repoRoot: "/repo-a",
                     path: worktreePath,
+                    marker,
                 });
 
+                if (outcome === "stale row") {
+                    expect(executorRun).not.toHaveBeenCalledWith(["worktree", "remove", worktreePath]);
+                    expect(latestCommitGraphProvider!.setWorktreeDeleteResult).toHaveBeenCalledWith({
+                        success: false, message: "The worktree changed. Reopen Worktrees and try again.",
+                    });
+                    executeCommandFallback.mockClear();
+                    for (const codexAction of [undefined, "openInCodex"]) {
+                        await latestCommitGraphProvider!.emitOpenWorktree({
+                            repoRoot: "/repo-a", path: worktreePath, marker, codexAction,
+                        });
+                    }
+                    expect(executeCommandFallback).not.toHaveBeenCalledWith("vscode.openFolder", expect.anything(), true);
+                    expect(executeCommandFallback).not.toHaveBeenCalledWith("intelligit.openInCodex", expect.anything(), undefined);
+                    expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Failed to open worktree: The worktree changed."));
+                    return;
+                }
+                if (outcome === "recreated directory") {
+                    expect(await fs.readFile(path.join(worktreePath, ".DS_Store"), "utf8")).toBe("new");
+                }
                 expect(await fs.readFile(sourceWorkspacePath, "utf8")).toBe("original workspace");
                 if (outcome === "git failure" || outcome === "locked failure" || outcome === "dirty canceled" || outcome === "force failure") {
                     expect(await fs.readFile(workspacePath, "utf8")).toBe(workspaceContent);
@@ -2227,13 +2297,14 @@ describe("extension integration", () => {
                         success: true,
                         path: worktreePath,
                     });
-                    if (outcome !== "cleanup failure") {
+                    if (outcome === "generated") {
                         await expect(fs.stat(workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
-                    } else {
+                    } else if (outcome === "cleanup failure") {
                         expect((await fs.stat(workspacePath)).isDirectory()).toBe(true);
-                        expect(showWarningMessage).toHaveBeenCalledWith(
-                            expect.stringContaining(`could not remove workspace file ${workspacePath}`),
-                        );
+                    } else if (outcome === "edited generated") {
+                        expect(await fs.readFile(workspacePath, "utf8")).toContain("// Keep this edit");
+                    } else {
+                        expect(await fs.readFile(workspacePath, "utf8")).toBe(workspaceContent);
                     }
                 }
                 if (finderResidue || outcome === "empty residue") {
@@ -2283,7 +2354,7 @@ describe("extension integration", () => {
         expect(executorRun).not.toHaveBeenCalledWith(["worktree", "remove", "/repo-a"]);
         expect(latestCommitGraphProvider!.setWorktreeDeleteResult).toHaveBeenCalledWith({
             success: false,
-            message: "The current worktree cannot be deleted from this window.",
+            message: "A worktree open in this window cannot be deleted.",
         });
     });
 
@@ -2318,7 +2389,7 @@ describe("extension integration", () => {
         const input = { repoRoot: "/repo-a", fromBranch: "main", newBranch: "codex/demo" };
         const result = await tool.invoke({ input }, token);
         const target = "/repo-a-codex-demo";
-        expect(executorRun).toHaveBeenCalledWith(["worktree", "add", "-b", "codex/demo", target, "main"]);
+        expect(executorRun).toHaveBeenCalledWith(["worktree", "add", "--no-track", "-b", "codex/demo", target, "refs/heads/main"]);
         expect(JSON.parse(result.content[0].value)).toMatchObject({ path: target, workspacePath: null });
         expect(executeCommandFallback).toHaveBeenCalledWith("vscode.openFolder", expect.objectContaining({ fsPath: target }), true);
     });
@@ -2347,10 +2418,11 @@ describe("extension integration", () => {
         expect(executorRun).toHaveBeenCalledWith([
             "worktree",
             "add",
+            "--no-track",
             "-b",
             "feature/worktree",
             target,
-            "main",
+            "refs/heads/main",
         ]);
         expect(latestCommitGraphProvider!.setWorktreeCreateResult).toHaveBeenCalledWith({
             success: true,
@@ -2361,6 +2433,37 @@ describe("extension integration", () => {
             expect.objectContaining({ fsPath: target }),
             true,
         );
+    });
+
+    it("reports a registered worktree when post-checkout exits with an error", async () => {
+        const parent = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-hook-worktree-"));
+        const target = path.join(parent, "checkout");
+        try {
+            const { activate } = await import("../../src/extension");
+            await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+            let created = false;
+            executorRun.mockImplementation(async args => {
+                if (args[0] === "worktree" && args[1] === "add") {
+                    await fs.mkdir(target);
+                    await fs.writeFile(path.join(target, ".git"), "gitdir: fixture");
+                    created = true;
+                    throw new Error("post-checkout exited with status 1");
+                }
+                if (created && args[0] === "worktree" && args[1] === "list") {
+                    return [`worktree ${target}`, "HEAD feed1234", "branch refs/heads/feature/new", "", ""].join("\0");
+                }
+                if (args.join(" ") === "rev-parse --verify refs/heads/main") return "feed1234";
+                return defaultExecutorRunImpl(args);
+            });
+            await latestCommitGraphProvider!.emitCreateWorktree({
+                repoRoot: "/repo-a", branchName: "main", createBranch: true, newBranchName: "feature/new",
+                location: parent, projectName: path.basename(target),
+            });
+            expect(latestCommitGraphProvider!.setWorktreeCreateResult).toHaveBeenCalledWith({ success: true, path: target });
+            expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("post-checkout exited"));
+        } finally {
+            await fs.rm(parent, { recursive: true, force: true });
+        }
     });
 
     it("copies, rewrites, and opens a saved workspace for a new worktree", async () => {
@@ -2398,6 +2501,13 @@ describe("extension integration", () => {
         executeCommandFallback.mockClear();
 
         const target = path.join(parent, "repo-a-feature-workspace");
+        executorRun.mockImplementation(async args => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                await fs.mkdir(target);
+                await fs.writeFile(path.join(target, ".git"), "gitdir: fixture");
+            }
+            return defaultExecutorRunImpl(args);
+        });
         await latestCommitGraphProvider!.emitCreateWorktree({
             repoRoot: "/repo-a",
             branchName: "main",
@@ -2424,11 +2534,13 @@ describe("extension integration", () => {
         );
     });
 
-    it("opens an existing worktree workspace from the worktrees dialog", async () => {
+    it.each([true, false])("opens a sibling workspace only when it contains the selected worktree (%s)", async containsWorktree => {
         const parent = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-workspace-open-"));
         const worktreePath = path.join(parent, "repo-a-feature");
         const worktreeWorkspacePath = `${worktreePath}.code-workspace`;
-        await fs.writeFile(worktreeWorkspacePath, '{ "folders": [] }\n');
+        await fs.writeFile(worktreeWorkspacePath, JSON.stringify({
+            folders: [{ path: containsWorktree ? path.basename(worktreePath) : "different-project" }],
+        }));
         executorRun.mockImplementation(async (args: string[]) => {
             if (args[0] === "worktree" && args[1] === "list") {
                 return [
@@ -2460,7 +2572,7 @@ describe("extension integration", () => {
 
         expect(executeCommandFallback).toHaveBeenCalledWith(
             "vscode.openFolder",
-            expect.objectContaining({ fsPath: worktreeWorkspacePath }),
+            expect.objectContaining({ fsPath: containsWorktree ? worktreeWorkspacePath : worktreePath }),
             true,
         );
     });
@@ -2521,7 +2633,7 @@ describe("extension integration", () => {
         expect(executorRun).toHaveBeenCalledWith([
             "worktree",
             "add",
-            ...(createBranch ? [] : ["--track"]),
+            createBranch ? "--no-track" : "--track",
             "-b",
             createBranch ? "remote/main-worktree" : "feature-remote",
             target,
@@ -3003,6 +3115,49 @@ describe("extension integration", () => {
         expect(showInformationMessage).toHaveBeenCalledWith("Merge committed successfully.");
     });
 
+    it("stops branch deletion if it acquired another commit during the confirmation", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        showWarningMessage.mockImplementationOnce(async () => {
+            executorRun.mockImplementation(async args => args.join(" ") === "rev-parse --verify refs/heads/feature-unmerged"
+                ? "feed1234" : defaultExecutorRunImpl(args));
+            return "Delete Anyway";
+        });
+        await registeredCommands.get("intelligit.deleteBranch")?.({
+            branch: { name: "feature-unmerged", hash: "a1b2c3d4", isRemote: false },
+        });
+        expect(executorRun).not.toHaveBeenCalledWith(["branch", "-D", "feature-unmerged"]);
+        expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("changed. Run Delete again."));
+    });
+
+    it.each([
+        ["cherryPick", "Cherry-pick", "cherry-pick"],
+        ["revertCommit", "Revert", "revert"],
+        ["checkoutRevision", "Checkout", "checkout"],
+        ["rebaseCurrentOnto", "Rebase", "rebase"],
+        ["mergeIntoCurrent", "Merge", "merge"],
+    ])("refuses %s when HEAD switches branches while confirming", async (action, confirm, gitCommand) => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        let branch = "main";
+        executorRun.mockImplementation(async args =>
+            args.join(" ") === "rev-parse HEAD --symbolic-full-name HEAD"
+                ? `feed1234\nrefs/heads/${branch}` : defaultExecutorRunImpl(args));
+        showWarningMessage.mockImplementationOnce(async () => {
+            branch = "other";
+            return confirm;
+        });
+        if (action === "rebaseCurrentOnto" || action === "mergeIntoCurrent") {
+            await registeredCommands.get(`intelligit.${action}`)?.({
+                branch: { name: "feature-local", hash: "a1b2c3d4", isRemote: false },
+            });
+        } else {
+            await latestCommitGraphProvider!.emitCommitAction({ action, hash: "a1b2c3d4" });
+        }
+        expect(executorRun).not.toHaveBeenCalledWith(expect.arrayContaining([gitCommand]));
+        expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("branch or commit changed"));
+    });
+
     it("offers restore action after deleting local branch", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
@@ -3044,6 +3199,12 @@ describe("extension integration", () => {
             subscriptions: [],
         } as unknown as MockExtensionContext;
         await activate(context);
+        executorRun.mockImplementation(async args => {
+            if (args[0] === "for-each-ref" && args[2] === "refs/heads/feature-local") {
+                return ["refs/heads/feature-local", "team/review", "refs/heads/feature-local", ""].join("\0");
+            }
+            return defaultExecutorRunImpl(args);
+        });
 
         showInformationMessage.mockImplementation(async (message?: string) => {
             if (typeof message === "string" && message.startsWith("Deleted: feature-local")) {
@@ -3057,17 +3218,17 @@ describe("extension integration", () => {
                 hash: "a1b2c3d4",
                 isRemote: false,
                 isCurrent: false,
-                upstream: "origin/feature-local",
+                upstream: "remotes/team/review/feature-local",
                 remote: "origin",
             },
         });
 
         expect(executorRun).toHaveBeenCalledWith(["branch", "-d", "feature-local"]);
-        expect(executorRun).toHaveBeenCalledWith(["push", "origin", "--delete", "feature-local"]);
+        expect(executorRun).toHaveBeenCalledWith(["push", "--delete", "--", "team/review", "refs/heads/feature-local"]);
         expect(withProgress).toHaveBeenCalledWith(
             expect.objectContaining({
                 location: 15,
-                title: expect.stringContaining("Deleting tracked branch origin/feature-local"),
+                title: expect.stringContaining("Deleting tracked branch team/review/feature-local"),
             }),
             expect.any(Function),
         );
@@ -3095,9 +3256,10 @@ describe("extension integration", () => {
 
         expect(executorRun).toHaveBeenCalledWith([
             "push",
-            "origin",
             "--delete",
-            "feature-fallback",
+            "--",
+            "origin",
+            "refs/heads/feature-fallback",
         ]);
         expect(withProgress).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -3112,7 +3274,7 @@ describe("extension integration", () => {
         const { handleCommitContextAction } = await import("../../src/commands/commitCommands");
         const reset = () => handleCommitContextAction({
             editHistoryMessage: vi.fn(), action: "resetCurrentToHere", hash: "abcd1234", executor: { run: executorRun } as never,
-            gitOps: gitOpsState as never, repoRoot: "/repo-a", currentBranches: [], refreshAll: async () => {},
+            gitOps: gitOpsState as never, repoRoot: "/repo-a", refreshAll: async () => {},
         });
         await reset();
         expect(executorRun).toHaveBeenCalledWith(["reset", "--mixed", "abcd1234"]);
@@ -3675,7 +3837,7 @@ describe("extension integration", () => {
         );
     });
 
-    it("pushes commits up to selected revision from commit context action", async () => {
+    it.each([false, true])("pushes up to the selected commit only if it still belongs to the source branch (%s)", async branchRewritten => {
         const { activate } = await import("../../src/extension");
         gitOpsState.getBranches.mockResolvedValueOnce([
             {
@@ -3705,7 +3867,14 @@ describe("extension integration", () => {
 
         await activate(context);
 
-        latestCommitGraphProvider!.emitCommitAction({
+        if (branchRewritten) showWarningMessage.mockImplementationOnce(async () => {
+            executorRun.mockImplementation(async args => {
+                if (args[0] === "merge-base" && args[1] === "--is-ancestor") throw new Error("not ancestor");
+                return defaultExecutorRunImpl(args);
+            });
+            return "Push";
+        });
+        await latestCommitGraphProvider!.emitCommitAction({
             action: "pushAllUpToHere",
             hash: "a1b2c3d4",
         });
@@ -3715,9 +3884,15 @@ describe("extension integration", () => {
             "merge-base",
             "--is-ancestor",
             "a1b2c3d4",
-            "HEAD",
+            "refs/heads/main",
         ]);
-        expect(executorRun).toHaveBeenCalledWith(["push", "origin", "a1b2c3d4:refs/heads/main"]);
+        const pushArgs = ["push", "--", "origin", "a1b2c3d4:refs/heads/main"];
+        if (branchRewritten) {
+            expect(executorRun).not.toHaveBeenCalledWith(pushArgs);
+            expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("no longer in 'main'"));
+            return;
+        }
+        expect(executorRun).toHaveBeenCalledWith(pushArgs);
         expect(withProgress).toHaveBeenCalledWith(
             expect.objectContaining({
                 location: 15,
@@ -3726,6 +3901,18 @@ describe("extension integration", () => {
             expect.any(Function),
         );
         expect(showInformationMessage).toHaveBeenCalledWith("Pushed commits up to a1b2c3d4.");
+    });
+
+    it("rejects stale file menu repositories before touching their same-named files", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        const target = { repoRoot: "/closed-repository", filePath: "src/a.ts" };
+        await registeredCommands.get("intelligit.fileRollback")?.(target);
+        await registeredCommands.get("intelligit.fileShelve")?.(target);
+        await expect(registeredCommands.get("intelligit.fileDelete")?.(target)).rejects.toThrow("no longer available");
+        expect(gitOpsState.rollbackFiles).not.toHaveBeenCalled();
+        expect(gitOpsState.shelveSave).not.toHaveBeenCalled();
+        expect(deleteFileWithFallback).not.toHaveBeenCalled();
     });
 
     it("routes all commit changes to the requested repository and rejects a closed repository", async () => {
@@ -3920,7 +4107,7 @@ describe("extension integration", () => {
         );
     });
 
-    it("opens the working tree file from an IntelliGit commit diff editor", async () => {
+    it("opens the source checkout recorded by the commit diff even when another repo is current", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
@@ -3935,23 +4122,16 @@ describe("extension integration", () => {
                     scheme: "intelligit-diff",
                     path: "/__intelligit_text_diff__/1/feature.ts",
                     fsPath: "/__intelligit_text_diff__/1/feature.ts",
-                    query: "ref=a1b2c3d4&id=1&path=src%2Ffeature.ts&intelligitCommitDiff=1&originalPath=src%2Ffeature.ts&sourceFsPath=%2Frepo-a%2Fsrc%2Ffeature.ts",
+                    query: "ref=a1b2c3d4&id=1&path=src%2Ffeature.ts&intelligitCommitDiff=1&originalPath=src%2Ffeature.ts&sourceFsPath=%2Frepo-b%2Fsrc%2Ffeature.ts",
                 },
             },
         };
 
         await registeredCommands.get("intelligit.openCommitDiffSource")?.();
 
-        expect(fsStat).toHaveBeenCalledWith({
-            fsPath: "/repo-a/src/feature.ts",
-            path: "/repo-a/src/feature.ts",
-        });
-        expect(showTextDocument).toHaveBeenCalledWith(
-            {
-                fsPath: "/repo-a/src/feature.ts",
-                path: "/repo-a/src/feature.ts",
-            },
-        );
+        const source = expect.objectContaining({ fsPath: "/repo-b/src/feature.ts", scheme: "file" });
+        expect(fsStat).toHaveBeenCalledWith(source);
+        expect(showTextDocument).toHaveBeenCalledWith(source);
     });
 
     it("updates commit diff toolbar context when the source file is missing", async () => {
@@ -4228,6 +4408,18 @@ describe("extension integration", () => {
                 await waitForAsync();
                 expect(latestCommitPanelProvider!.refresh).toHaveBeenCalled();
             }
+            for (const dir of ["/common/.git", "/common/.git/worktrees/repo-a"]) {
+                const tables = fileSystemWatchers.find(item =>
+                    item.pattern.baseUri?.fsPath === dir && item.pattern.pattern === "reftable/tables.list");
+                expect(tables).toBeDefined();
+                latestCommitPanelProvider!.refresh.mockClear();
+                latestCommitGraphProvider!.refresh.mockClear();
+                await tables!.change.fireAsync({ fsPath: `${dir}/reftable/tables.list` });
+                vi.advanceTimersByTime(600);
+                await waitForAsync();
+                expect(latestCommitPanelProvider!.refresh).toHaveBeenCalled();
+                expect(latestCommitGraphProvider!.refresh).toHaveBeenCalled();
+            }
             const refsWatcherIndex = fsWatchPaths.indexOf("/common/.git/refs");
             expect(refsWatcherIndex).toBeGreaterThanOrEqual(0);
 
@@ -4454,6 +4646,8 @@ describe("extension integration", () => {
             { name: "topic", hash: "a1", isRemote: false, isCurrent: false, ahead: 0, behind: 0 },
         ]);
         await registeredCommands.get("intelligit.refresh")?.();
+        executorRun.mockImplementationOnce(async args =>
+            args.join(" ") === "branch --show-current" ? "" : defaultExecutorRunImpl(args));
         await registeredCommands.get("intelligit.checkoutAndRebase")?.({
             branch: { name: "topic", isRemote: false },
         });

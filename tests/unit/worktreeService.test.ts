@@ -1,5 +1,6 @@
 import { defaultWorktreeCheckout } from "../../src/utils/worktreeBranch";
 import { execFileSync } from "child_process";
+import { GitOps } from "../../src/git/operations";
 import { GitExecutor } from "../../src/git/executor";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -48,7 +49,7 @@ describe("worktreeService", () => {
             git(tmp, "init", "-b", "master", upstream);
             git(upstream, "commit", "--allow-empty", "-m", "base");
             git(tmp, "clone", upstream, repo);
-            const executor = new GitExecutor(repo);
+            const executor = new GitExecutor(repo, true);
             const worktrees = () => parseWorktreeListPorcelain(git(repo, "worktree", "list", "--porcelain"));
             for (const checkedOut of [true, false]) {
                 if (!checkedOut) git(repo, "switch", "-c", "other");
@@ -91,6 +92,75 @@ describe("worktreeService", () => {
             expect(defaultWorktreeCheckout(remote, [local, remote], parseWorktreeListPorcelain(git(repo, "worktree", "list", "--porcelain"))).error).toContain("already checked out");
             expect(defaultWorktreeCheckout(remote, [{...local, upstream: "other/feature/demo"}], []).error).toContain("does not track");
         } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    });
+
+    it("publishes a custom worktree branch under its own name without updating its remote base", async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-worktree-push-"));
+        const remote = path.join(dir, "source"), repo = path.join(dir, "clone"), tree = path.join(dir, "linked");
+        const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+            "-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgSign=false", ...args,
+        ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+        try {
+            git(dir, "init", "-b", "main", remote);
+            git(remote, "commit", "--allow-empty", "-m", "test(worktrees): ✅ Initialize remote fixture");
+            const base = git(remote, "rev-parse", "HEAD");
+            git(remote, "branch", "codex/demo");
+            git(dir, "clone", remote, repo);
+            git(repo, "config", "branch.autoSetupMerge", "true");
+            const name = "codex/demo-zwn";
+            git(repo, ...buildWorktreeAddArgs({ targetPath: tree, fromBranch: "refs/remotes/origin/codex/demo", newBranchName: name }));
+            expect(git(tree, "for-each-ref", "--format=%(upstream)", "refs/heads/" + name)).toBe("");
+            expect(git(tree, "rev-parse", "HEAD")).toBe(base);
+            git(tree, "commit", "--allow-empty", "-m", "test(worktrees): ✅ Advance linked checkout");
+            const prompts: string[] = [];
+            const ops = new GitOps(new GitExecutor(tree), async (remoteName, branchName) => {
+                prompts.push(remoteName + "/" + branchName);
+                return true;
+            });
+            await ops.push();
+            expect(prompts).toEqual(["origin/" + name]);
+            expect(git(tree, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/" + name);
+            expect(git(remote, "rev-parse", "refs/heads/" + name)).toBe(git(tree, "rev-parse", "HEAD"));
+            expect(git(remote, "rev-parse", "refs/heads/codex/demo")).toBe(base);
+        } finally {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("attaches the local branch even with a same-named tag and rejects commands after its .git file disappears", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-checkout-target-"));
+        try {
+            const git = new GitExecutor(root);
+            await git.run(["init", "-qb", "main"]);
+            await git.run(["config", "core.hooksPath", path.join(root, "empty-hooks")]);
+            const commit = (message: string) => git.run([
+                "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--allow-empty", "-qm", message,
+            ]);
+            await commit("test: ✅ Initialize checkout fixture");
+            await git.run(["tag", "topic"]);
+            await commit("test: ✅ Give the branch a different commit from the tag");
+            await git.run(["branch", "topic"]);
+            const repository = new GitExecutor(root, true);
+            const branches = await new GitOps(repository).getBranches();
+            const selected = branches.find(candidate => candidate.refName === "topic")!;
+            expect(selected.name).toBe("heads/topic");
+            const checkout = defaultWorktreeCheckout(selected, branches, []);
+            const destination = path.join(root, "linked");
+            await repository.run(buildWorktreeAddArgs({ targetPath: destination, fromBranch: checkout.name }));
+            const linked = new GitExecutor(destination, true);
+            expect((await linked.run(["symbolic-ref", "HEAD"])).trim()).toBe("refs/heads/topic");
+            expect((await linked.run(["rev-parse", "HEAD"])).trim())
+                .toBe((await repository.run(["rev-parse", "refs/heads/topic"])).trim());
+            expect((await repository.run(["-C", destination, "symbolic-ref", "HEAD"])).trim()).toBe("refs/heads/topic");
+            await fs.rename(path.join(destination, ".git"), path.join(root, ".removed-git-pointer"));
+            await expect(linked.run(["branch", "--show-current"])).rejects.toThrow();
+            await expect(linked.runWithStderr(["branch", "should-not-be-created"])).rejects.toThrow();
+            await expect(repository.run(["-C", destination, "branch", "--show-current"])).rejects.toThrow();
+            expect((await repository.run(["branch", "--list", "should-not-be-created"])).trim()).toBe("");
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
     });
 
     it("builds IDEA-style default location and project names", () => {
@@ -143,6 +213,46 @@ describe("worktreeService", () => {
         ).resolves.toBe("tracked extensions\n");
     });
 
+    it("compares a linked checkout against committed history and against its own HEAD", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-linked-compare-"));
+        try {
+            const git = new GitExecutor(root);
+            const commit = (executor: GitExecutor, message: string) => executor.run([
+                "-c", "commit.gpgsign=false",
+                "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", message,
+            ]);
+            await git.run(["init", "-qb", "main"]);
+            await git.run(["config", "core.hooksPath", path.join(root, "empty-hooks")]);
+            await fs.writeFile(path.join(root, "file"), "base\n");
+            await git.run(["add", "file"]);
+            await commit(git, "base");
+            const target = path.join(root, "linked");
+            await git.run(["worktree", "add", "-b", "topic", target]);
+            const linked = new GitExecutor(target);
+            await fs.writeFile(path.join(target, "file"), "linked checkout\n");
+            await linked.run(["add", "file"]);
+            await commit(linked, "change in worktree");
+            const ops = new GitOps(linked);
+            expect(await ops.getBranchComparisonFiles("main", { kind: "current-branch", label: "topic" })).toEqual([
+                expect.objectContaining({ path: "file", status: "M", additions: 1, deletions: 1 }),
+            ]);
+            expect(await ops.getBranchComparisonFiles("topic", { kind: "working-tree", label: "Working Tree" })).toEqual([]);
+            await fs.writeFile(path.join(target, "file"), "unsaved to Git\n");
+            expect(await ops.getBranchComparisonFiles("topic", { kind: "working-tree", label: "Working Tree" })).toEqual([
+                expect.objectContaining({ path: "file", status: "M" }),
+            ]);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it("preserves whitespace, newlines, and quote characters in NUL-delimited worktree paths", () => {
+        const location = '/path/with "quotes"\nand a trailing space ';
+        expect(parseWorktreeListPorcelain([`worktree ${location}`, "HEAD abc1234", "detached", "", ""].join("\0")))
+            .toEqual([{ path: location, head: "abc1234", detached: true }]);
+        expect(buildWorktreeRemoveArgs(location)).toEqual(["worktree", "remove", location]);
+    });
+
     it("parses worktree porcelain output and detects checked out local branches", () => {
         const worktrees = parseWorktreeListPorcelain(
             [
@@ -190,13 +300,13 @@ describe("worktreeService", () => {
                 fromBranch: "origin/main",
                 newBranchName: "feature/new",
             }),
-        ).toEqual(["worktree", "add", "-b", "feature/new", "/repo-feature", "origin/main"]);
+        ).toEqual(["worktree", "add", "--no-track", "-b", "feature/new", "/repo-feature", "origin/main"]);
         expect(buildWorktreeRemoveArgs("/repo-feature")).toEqual([
             "worktree",
             "remove",
             "/repo-feature",
         ]);
-        expect(() => buildWorktreeRemoveArgs("")).toThrow("Worktree path is required");
+        expect(() => buildWorktreeRemoveArgs("")).toThrow("absolute worktree path is required");
         expect(() =>
             buildWorktreeAddArgs({
                 targetPath: "/repo-feature",

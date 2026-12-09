@@ -955,8 +955,8 @@ export function BranchColumn({
                     repositoryCount={repositories.length}
                     deleteResult={worktreeDeleteResult}
                     onCreate={(repoRoot) => onBranchPopupAction("newWorktree", repoRoot, undefined, !repoRoot)}
-                    onOpen={(repoRoot, path, codexAction, resumeTarget, groupId) => onOpenWorktree({ repoRoot, path, codexAction, resumeTarget, groupId })}
-                    onDelete={(repoRoot, path) => onDeleteWorktree({ repoRoot, path })}
+                    onOpen={onOpenWorktree}
+                    onDelete={(repoRoot, path, marker) => onDeleteWorktree({ repoRoot, path, marker })}
                     onClose={onCloseWorktreesDialog}
                 />
             )}
@@ -1036,7 +1036,7 @@ function BranchToolButton({
 
 function getCheckedOutWorktree(branch: Branch, worktrees: GitWorktree[]): GitWorktree | null {
     if (branch.isRemote) return null;
-    return worktrees.find((worktree) => worktree.branch === branch.name) ?? null;
+    return worktrees.find((worktree) => worktree.branch === (branch.refName ?? branch.name)) ?? null;
 }
 
 function getPathName(value: string): string {

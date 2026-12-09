@@ -15,7 +15,6 @@ import {
     isValidBranchName,
     isHashMatch,
     getLocalNameFromRemote,
-    resolveTrackedRemoteBranch,
     resolveRemoteDeleteTarget,
 } from "../../src/services/gitHelpers";
 import type { Branch } from "../../src/types";
@@ -107,24 +106,6 @@ describe("getLocalNameFromRemote", () => {
 
     it("preserves slashes in branch name", () => {
         expect(getLocalNameFromRemote("origin/feature/my-branch")).toBe("feature/my-branch");
-    });
-});
-
-describe("resolveTrackedRemoteBranch", () => {
-    it("resolves from upstream field", () => {
-        const branch = makeBranch({ upstream: "origin/main" });
-        const result = resolveTrackedRemoteBranch(branch);
-        expect(result).toEqual({ remote: "origin", remoteBranch: "main" });
-    });
-
-    it("does not treat a remote name as a configured upstream", () => {
-        expect(resolveTrackedRemoteBranch(makeBranch({ name: "fix", remote: "origin" }))).toBeNull();
-    });
-
-    it("returns null when no match found", () => {
-        const branch = makeBranch({ name: "feature" });
-        const result = resolveTrackedRemoteBranch(branch);
-        expect(result).toBeNull();
     });
 });
 

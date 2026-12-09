@@ -2,9 +2,14 @@ import { sanitizeWorktreeNamePart } from "../utils/worktreeBranch";
 import { readBranchTracking } from "../git/branchTracking";
 import type { GitExecutor } from "../git/executor";
 import * as fs from "fs/promises";
+import type { BigIntStats } from "node:fs";
+import { createHash } from "node:crypto";
+import { worktreeMarker } from "./worktreeGroups";
+import { decodeGitQuotedPath } from "../git/pathEncoding";
 import * as path from "path";
 import {
     getNodePath,
+    parse,
     parseTree,
     printParseErrorCode,
     type Edit,
@@ -76,7 +81,23 @@ export async function findWorktreeWorkspacePath(worktreePath: string): Promise<s
     const workspacePath = getWorktreeWorkspacePath(worktreePath);
     try {
         const stat = await fs.stat(workspacePath);
-        return stat.isFile() ? workspacePath : null;
+        if (!stat.isFile()) return null;
+        const errors: ParseError[] = [];
+        const workspace = parse(await fs.readFile(workspacePath, "utf8"), errors, { allowTrailingComma: true });
+        if (errors.length || !Array.isArray(workspace?.folders)) return null;
+        // A sibling workspace file can belong to something else, especially after
+        // a worktree is removed and recreated. It must actually contain this checkout.
+        const realWorktree = await fs.realpath(worktreePath).catch(() => worktreePath);
+        for (const folder of workspace.folders) {
+            if (typeof folder?.path !== "string" || !folder.path) continue;
+            const folderPath = path.resolve(path.dirname(workspacePath), folder.path);
+            const realFolder = await fs.realpath(folderPath).catch(() => folderPath);
+            const relative = path.relative(realWorktree, realFolder);
+            if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+                return workspacePath;
+            }
+        }
+        return null;
     } catch {
         return null;
     }
@@ -135,8 +156,30 @@ export async function copyWorktreeWorkspaceFile(
             edit.content +
             targetText.slice(edit.offset + edit.length);
     }
-    await fs.writeFile(targetWorkspacePath, targetText, { encoding: "utf8", flag: "wx" });
+    const marker = await worktreeMarker(targetPath);
+    const signature = createHash("sha256").update(marker).update(targetText).digest("hex");
+    await fs.writeFile(targetWorkspacePath, `// IntelliGit worktree ${signature}\n${targetText}`, { encoding: "utf8", flag: "wx" });
     return targetWorkspacePath;
+}
+
+/** Only remove the unmodified file generated for this exact checkout. */
+export async function removeGeneratedWorktreeWorkspace(worktreePath: string, marker: string): Promise<void> {
+    const file = getWorktreeWorkspacePath(worktreePath);
+    try {
+        const info = await fs.lstat(file, { bigint: true });
+        if (!info.isFile()) return;
+        const text = await fs.readFile(file, "utf8");
+        const newline = text.indexOf("\n");
+        if (newline === -1) return;
+        const signature = createHash("sha256").update(marker).update(text.slice(newline + 1)).digest("hex");
+        if (text.slice(0, newline) !== `// IntelliGit worktree ${signature}`) return;
+        const current = await fs.lstat(file, { bigint: true });
+        if (current.dev === info.dev && current.ino === info.ino && current.ctimeNs === info.ctimeNs) {
+            await fs.unlink(file);
+        }
+    } catch (error) {
+        if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+    }
 }
 
 export function validateWorktreeProjectName(projectName: string): string | null {
@@ -157,23 +200,23 @@ export async function resolveAndValidateWorktreeTarget(
     location: string,
     projectName: string,
 ): Promise<string> {
-    const trimmedLocation = location.trim();
     const trimmedProjectName = projectName.trim();
     const projectNameError = validateWorktreeProjectName(trimmedProjectName);
     if (projectNameError) throw new Error(projectNameError);
-    if (!trimmedLocation) throw new Error("Location is required.");
+    if (!location.trim()) throw new Error("Location is required.");
+    if (!path.isAbsolute(location)) throw new Error("Location must be an absolute path.");
 
     let locationStat;
     try {
-        locationStat = await fs.stat(trimmedLocation);
+        locationStat = await fs.stat(location);
     } catch {
-        throw new Error(`Location does not exist: ${trimmedLocation}`);
+        throw new Error(`Location does not exist: ${location}`);
     }
     if (!locationStat.isDirectory()) {
-        throw new Error(`Location is not a directory: ${trimmedLocation}`);
+        throw new Error(`Location is not a directory: ${location}`);
     }
 
-    const targetPath = path.join(trimmedLocation, trimmedProjectName);
+    const targetPath = path.join(location, trimmedProjectName);
     try {
         await fs.lstat(targetPath);
         throw new Error(`Target directory already exists: ${targetPath}`);
@@ -225,21 +268,26 @@ export function buildWorktreeAddArgs({
         if (!isValidBranchName(trimmedNewBranchName)) {
             throw new Error(`Invalid branch name '${trimmedNewBranchName}'.`);
         }
-        return ["worktree", "add", ...(track ? ["--track"] : []), "-b", trimmedNewBranchName, targetPath, fromBranch];
+        // A custom branch uses the base commit, but must not inherit its push destination.
+        return ["worktree", "add", track ? "--track" : "--no-track", "-b", trimmedNewBranchName, targetPath, fromBranch];
     }
     return ["worktree", "add", targetPath, fromBranch];
 }
 
 export function buildWorktreeRemoveArgs(targetPath: string): string[] {
-    const trimmedTargetPath = targetPath.trim();
-    if (!trimmedTargetPath) throw new Error("Worktree path is required.");
-    return ["worktree", "remove", trimmedTargetPath];
+    if (!path.isAbsolute(targetPath)) throw new Error("An absolute worktree path is required.");
+    return ["worktree", "remove", targetPath];
 }
 
 /** Called only after Git confirms the worktree is no longer registered. */
-export async function cleanupRemovedWorktreeDirectory(directory: string): Promise<void> {
+export async function cleanupRemovedWorktreeDirectory(directory: string, before: BigIntStats | null): Promise<void> {
     for (let attempt = 0; ; attempt++) {
         try {
+            const current = await fs.lstat(directory, { bigint: true });
+            if (!current.isDirectory() || !before || before.ino !== current.ino ||
+                before.dev !== current.dev || before.birthtimeNs !== current.birthtimeNs) {
+                throw new Error("The original worktree directory was replaced.");
+            }
             await fs.rmdir(directory);
             return;
         } catch (error) {
@@ -263,6 +311,15 @@ export async function cleanupRemovedWorktreeDirectory(directory: string): Promis
     }
 }
 
+/** Capture the identity seen by the Worktrees dialog along with each Git entry. */
+export async function listGitWorktrees(executor: GitExecutor): Promise<GitWorktree[]> {
+    const entries = parseWorktreeListPorcelain(await executor.run(["worktree", "list", "--porcelain", "-z"]));
+    return Promise.all(entries.map(async tree => {
+        const marker = await worktreeMarker(tree.path).catch(() => undefined);
+        return marker ? { ...tree, marker } : tree;
+    }));
+}
+
 export function parseWorktreeListPorcelain(output: string): GitWorktree[] {
     const entries: GitWorktree[] = [];
     let current: GitWorktree | null = null;
@@ -272,15 +329,16 @@ export function parseWorktreeListPorcelain(output: string): GitWorktree[] {
         current = null;
     };
 
-    for (const rawLine of output.split(/\r?\n/)) {
-        const line = rawLine.trimEnd();
+    const nulDelimited = output.includes("\0");
+    for (const line of nulDelimited ? output.split("\0") : output.split(/\r?\n/)) {
         if (!line) {
             pushCurrent();
             continue;
         }
         if (line.startsWith("worktree ")) {
             pushCurrent();
-            current = { path: line.slice("worktree ".length), detached: false };
+            const location = line.slice("worktree ".length);
+            current = { path: nulDelimited ? location : decodeGitQuotedPath(location), detached: false };
             continue;
         }
         if (!current) continue;
@@ -320,7 +378,7 @@ export function findWorktreeForBranch(
     worktrees: GitWorktree[],
 ): GitWorktree | null {
     if (branch.isRemote) return null;
-    return worktrees.find((worktree) => worktree.branch === branch.name) ?? null;
+    return worktrees.find((worktree) => worktree.branch === (branch.refName ?? branch.name)) ?? null;
 }
 
 export function isCurrentWorktreePath(repoRoot: string, worktreePath: string): boolean {
@@ -376,15 +434,9 @@ function mapWorkspaceFolderPath(
         ? path.resolve(folderPath)
         : path.resolve(path.dirname(sourceWorkspacePath), folderPath);
     const relativeToRepo = path.relative(path.resolve(repoRoot), sourceFolderPath);
-    if (
-        relativeToRepo.startsWith(`..${path.sep}`) ||
-        relativeToRepo === ".." ||
-        path.isAbsolute(relativeToRepo)
-    ) {
-        return folderPath;
-    }
-
-    const mappedFolderPath = path.join(path.resolve(targetPath), relativeToRepo);
+    const insideRepo = relativeToRepo !== ".." && !relativeToRepo.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relativeToRepo);
+    const mappedFolderPath = insideRepo ? path.join(path.resolve(targetPath), relativeToRepo) : sourceFolderPath;
     if (path.isAbsolute(folderPath)) return mappedFolderPath;
 
     const relativeToWorkspace = path.relative(path.dirname(targetWorkspacePath), mappedFolderPath);
@@ -419,6 +471,8 @@ async function rewriteCopiedVsCodeSettings(
     targetPath: string,
 ): Promise<void> {
     try {
+        if (!(await fs.lstat(path.dirname(settingsPath))).isDirectory()) return;
+        if (!(await fs.lstat(settingsPath)).isFile()) return;
         const sourceText = await fs.readFile(settingsPath, "utf8");
         const targetText = replaceRepositoryPathReferences(sourceText, repoRoot, targetPath);
         if (targetText !== sourceText) await fs.writeFile(settingsPath, targetText, "utf8");

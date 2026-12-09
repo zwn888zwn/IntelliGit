@@ -301,6 +301,7 @@ function makeGitOpsMock() {
         stageFiles: vi.fn(async () => undefined),
         commit: vi.fn(async () => "ok"),
         push: vi.fn(async () => "ok"),
+        getPushBranch: vi.fn(async () => "main"),
         getPushHead: vi.fn(async () => "abcdef123456\nrefs/heads/main"),
         commitAndPush: vi.fn(async () => "ok"),
         getConflictOperation: vi.fn(async (): Promise<"merge" | "rebase" | null> => null),
@@ -1516,10 +1517,22 @@ describe("view providers integration", () => {
         }
     });
 
+    it("keeps the commit local if HEAD switches branches before the push", async () => {
+        const { provider, gitOps, webview } = await setupCommitPanelProvider();
+        gitOps.getPushHead.mockResolvedValueOnce("abcdef123456\nrefs/heads/other");
+        await webview.send({ type: "commitAndPush", message: "pin branch" });
+        expect(gitOps.commit).toHaveBeenCalledTimes(1);
+        expect(gitOps.push).not.toHaveBeenCalled();
+        expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("same local branch"));
+        provider.dispose();
+    });
+
     it.each([false, true])("reports a successful commit after push rejection and checks HEAD before retry (switched=%s)", async switched => {
         const { provider, gitOps, webview } = await setupCommitPanelProvider();
         gitOps.push.mockRejectedValueOnce(new Error("non-fast-forward"));
-        if (switched) gitOps.getPushHead.mockResolvedValueOnce("abcdef123456\nrefs/heads/other");
+        if (switched) gitOps.getPushHead
+            .mockResolvedValueOnce("abcdef123456\nrefs/heads/main")
+            .mockResolvedValueOnce("abcdef123456\nrefs/heads/other");
         showErrorMessage.mockResolvedValueOnce("Retry Push");
         await webview.send({ type: "commitSelected", paths: ["new.go"], message: "test", push: true });
         expect(showErrorMessage).toHaveBeenCalledWith(expect.stringMatching(/Committed locally.*abcdef12.*non-fast-forward/), "Retry Push");
@@ -1700,8 +1713,8 @@ describe("view providers integration", () => {
         provider.dispose();
     });
 
-    it("openCommitFileDiff decodes git-quoted file paths before reading diff content", async () => {
-        const { openCommitFileDiff } = await import("../../src/services/diffService");
+    it.each(["docs/新文件.txt", '"quoted.txt"'])("openCommitFileDiff preserves the parsed Git path %s", async filePath => {
+        const { openCommitFileDiff, getCommitDiffSourceFileUri } = await import("../../src/services/diffService");
         const gitOps = {
             getFileContentAtRef: vi.fn(async (_filePath: string, ref: string) => `content:${ref}`),
         };
@@ -1711,34 +1724,37 @@ describe("view providers integration", () => {
 
         const result = await openCommitFileDiff(
             "a1b2c3d4",
-            '"docs/\\346\\226\\260\\346\\226\\207\\344\\273\\266.txt"',
+            filePath,
             "/repo",
             gitOps as unknown as never,
             executor as unknown as never,
         );
 
         expect(result).not.toBeNull();
+        const vscode = await import("vscode");
+        expect(getCommitDiffSourceFileUri(result!.rightUri, vscode.Uri.file("/other-checkout"))?.fsPath)
+            .toBe("/repo/" + filePath);
         expect(gitOps.getFileContentAtRef).toHaveBeenNthCalledWith(
             1,
-            "docs/新文件.txt",
+            filePath,
             "parent1234",
         );
         expect(gitOps.getFileContentAtRef).toHaveBeenNthCalledWith(
             2,
-            "docs/新文件.txt",
+            filePath,
             "a1b2c3d4",
         );
         expect(executeCommand).toHaveBeenCalledWith(
             "vscode.diff",
             expect.objectContaining({
                 scheme: "intelligit-diff",
-                query: expect.stringContaining("originalPath=docs%2F%E6%96%B0%E6%96%87%E4%BB%B6.txt"),
+                query: expect.stringContaining("originalPath=" + encodeURIComponent(filePath)),
             }),
             expect.objectContaining({
                 scheme: "intelligit-diff",
                 query: expect.stringContaining("intelligitCommitDiff=1"),
             }),
-            "docs/新文件.txt (parent12 ↔ a1b2c3d4)",
+            `${filePath} (parent12 ↔ a1b2c3d4)`,
         );
     });
 

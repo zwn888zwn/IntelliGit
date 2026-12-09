@@ -69,6 +69,7 @@ describe("low coverage components", () => {
                         repositoryColor: repositories[1].color,
                         worktree: {
                             path: "/repos/xnmdwaterWeb-feature",
+                            marker: "checkout-identity",
                             branch: "feature/demo",
                             detached: false,
                         },
@@ -124,7 +125,9 @@ describe("low coverage components", () => {
                 .find((button) => button.textContent?.trim() === "Open")
                 ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
-        expect(onOpen).toHaveBeenCalledWith(repositories[1].root, "/repos/xnmdwaterWeb-feature");
+        expect(onOpen).toHaveBeenCalledWith({
+            repoRoot: repositories[1].root, path: "/repos/xnmdwaterWeb-feature", marker: "checkout-identity",
+        });
 
         act(() => {
             rowButtons
@@ -141,6 +144,7 @@ describe("low coverage components", () => {
         expect(onDelete).toHaveBeenCalledWith(
             repositories[1].root,
             "/repos/xnmdwaterWeb-feature",
+            "checkout-identity",
         );
 
         unmount(root, container);
@@ -229,9 +233,13 @@ describe("low coverage components", () => {
         expect(rows()[0].querySelector('[title="Fix export"]')).toBeNull();
         const chatRow = rows().find(row => row.textContent?.includes("/repos/beta-release"))!;
         act(() => { chatRow.querySelector<HTMLButtonElement>('[title="Fix export"]')!.click(); });
-        expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", "resumeCodex", { threadId });
+        expect(onOpen).toHaveBeenLastCalledWith({
+            repoRoot: "/repos/beta", path: "/repos/beta-release", codexAction: "resumeCodex", resumeTarget: { threadId },
+        });
         act(() => { chatRow.querySelector<HTMLButtonElement>('[aria-label="Choose from 2 Codex chats"]')!.click(); });
-        expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", "resumeCodex", "picker");
+        expect(onOpen).toHaveBeenLastCalledWith({
+            repoRoot: "/repos/beta", path: "/repos/beta-release", codexAction: "resumeCodex", resumeTarget: "picker",
+        });
 
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
@@ -244,7 +252,7 @@ describe("low coverage components", () => {
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         });
-        expect(onOpen).toHaveBeenCalledWith("/repos/beta", "/repos/beta-release");
+        expect(onOpen).toHaveBeenCalledWith({ repoRoot: "/repos/beta", path: "/repos/beta-release" });
 
         onOpen.mockClear();
         act(() => {
@@ -267,12 +275,14 @@ describe("low coverage components", () => {
                 .find(element => element.textContent === label);
             expect(item).toBeDefined();
             act(() => { item!.click(); });
-            expect(onOpen).toHaveBeenLastCalledWith("/repos/beta", "/repos/beta-release", action);
+            expect(onOpen).toHaveBeenLastCalledWith({
+                repoRoot: "/repos/beta", path: "/repos/beta-release", codexAction: action,
+            });
         }
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         });
-        expect(onOpen).toHaveBeenCalledWith("/repos/beta", "/repos/beta-release");
+        expect(onOpen).toHaveBeenCalledWith({ repoRoot: "/repos/beta", path: "/repos/beta-release" });
 
         onOpen.mockClear();
         act(() => {
@@ -348,7 +358,7 @@ describe("low coverage components", () => {
         act(() => {
             searchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         });
-        expect(onOpen).toHaveBeenCalledWith(repository.root, repository.root);
+        expect(onOpen).toHaveBeenCalledWith({ repoRoot: repository.root, path: repository.root });
 
         unmount(root, container);
     });

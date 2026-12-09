@@ -36,7 +36,7 @@ import { registerThemeChangeListeners, disposeAll } from "./shared/themeListener
 import { COMMIT_HISTORY_LOADING } from "../utils/constants";
 import { buildWebviewShellHtml } from "./webviewHtml";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
-import { parseWorktreeListPorcelain } from "../services/worktreeService";
+import { listGitWorktrees } from "../services/worktreeService";
 import { PipelineService } from "../services/pipelineService";
 
 interface CommitGraphRefreshOptions {
@@ -729,9 +729,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     private async getWorktrees(entry: RepositoryEntry): Promise<GitWorktree[]> {
         if (typeof entry.executor?.run !== "function") return [];
         try {
-            return parseWorktreeListPorcelain(
-                await entry.executor.run(["worktree", "list", "--porcelain"]),
-            );
+            return await listGitWorktrees(entry.executor);
         } catch {
             return [];
         }

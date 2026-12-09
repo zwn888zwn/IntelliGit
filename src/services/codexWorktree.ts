@@ -1,9 +1,10 @@
 import * as vscode from "vscode";
-import { mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { GitExecutor } from "../git/executor";
 import { captureCodexReview, chooseReviewChat, openCodexReview, reviewPromptQuery } from "./codexReview";
+import { worktreeMarker } from "./worktreeGroups";
 import { parseWorktreeListPorcelain } from "./worktreeService";
 import { checkCodexCapabilities, CodexAppServer, CodexProject, CodexThread, isThreadId, resolveCodexCli } from "./codexAppServer";
 import type { CodexResumeTarget, WorktreeChatSummary } from "../webviews/react/commitGraphTypes";
@@ -15,6 +16,19 @@ function pathKey(file: string): string {
 
 function draftDirectory(storage: string, cwd: string): string {
     return path.join(storage, "codex-drafts", createHash("sha256").update(pathKey(cwd)).digest("hex"));
+}
+
+async function linkedWorktreeIdentity(cwd: string) {
+    const file = await lstat(path.join(cwd, ".git")).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+    });
+    if (!file?.isFile()) return null;
+    return { marker: await worktreeMarker(cwd), createdAtMs: file.birthtimeMs };
+}
+
+function identityDrafts(drafts: string, marker: string): string {
+    return path.join(drafts, createHash("sha256").update(marker).digest("hex"));
 }
 
 function chatTitle(chat: CodexThread): string {
@@ -37,7 +51,7 @@ async function connectCodex(group = false): Promise<CodexAppServer> {
 async function selectProject(server: CodexAppServer, cwd: string, roots = [cwd]): Promise<CodexProject | undefined> {
     const projects = await server.list<CodexProject>("project/list");
     const families = await Promise.all(roots.map(async root => {
-        const trees = parseWorktreeListPorcelain(await new GitExecutor(root).run(["worktree", "list", "--porcelain"]));
+        const trees = parseWorktreeListPorcelain(await new GitExecutor(root, true).run(["worktree", "list", "--porcelain", "-z"]));
         const siblings = new Set(await Promise.all(trees.map(async tree => pathKey(await realpath(tree.path).catch(() => tree.path)))));
         if (!siblings.has(pathKey(root))) throw new Error("Select the root of a registered Git worktree: " + root);
         return siblings;
@@ -58,36 +72,58 @@ async function selectProject(server: CodexAppServer, cwd: string, roots = [cwd])
 }
 
 async function chatsForWorktree(server: CodexAppServer, cwd: string, drafts: string): Promise<CodexThread[]> {
+    const identity = await linkedWorktreeIdentity(cwd);
+    const scopedDrafts = identity ? identityDrafts(drafts, identity.marker) : drafts;
     const listed = await server.list<CodexThread>("thread/list", { cwd, archived: false, sortKey: "updated_at", modelProviders: [], useStateDbOnly: true });
-    const byId = new Map(listed.filter(t => isThreadId(t.id) && pathKey(t.cwd) === pathKey(cwd)).map(t => [t.id, t]));
+    const byId = new Map<string, CodexThread>();
+    const matchesDirectory = (thread: CodexThread) =>
+        isThreadId(thread.id) && typeof thread.cwd === "string" && pathKey(thread.cwd) === pathKey(cwd);
+    const belongsToCheckout = async (thread: CodexThread, file?: string) => {
+        if (!matchesDirectory(thread)) return false;
+        if (!identity) return true;
+        if (typeof thread.createdAt === "number") {
+            if (thread.createdAt * 1000 >= identity.createdAtMs) return true;
+            if (thread.createdAt * 1000 + 1000 <= identity.createdAtMs) return false;
+        }
+        // A rollout file or legacy draft records sub-second creation time.
+        const source = file ?? thread.path;
+        if (!source || !path.isAbsolute(source)) return false;
+        return lstat(source).then(stat => stat.isFile() && stat.birthtimeMs >= identity.createdAtMs, () => false);
+    };
+    const indexed = new Map(listed.filter(matchesDirectory).map(thread => [thread.id, thread]));
+    for (const thread of indexed.values()) {
+        if (await belongsToCheckout(thread)) byId.set(thread.id, thread);
+    }
     // Codex omits empty chats from thread/list until their first turn.
     // Separate ID markers survive extension restarts and simultaneous windows.
-    const ids = await readdir(drafts).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-    });
-    for (const id of ids.filter(isThreadId)) {
-        const marker = path.join(drafts, id);
-        if (!byId.has(id)) {
+    const draftDirs = identity ? [scopedDrafts, drafts] : [drafts];
+    for (const dir of draftDirs) {
+        const ids = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return [];
+            throw error;
+        });
+        for (const id of ids.filter(isThreadId)) {
+            const file = path.join(dir, id);
+            const scoped = !!identity && dir === scopedDrafts;
             try {
-                const { thread } = await server.request<{ thread: CodexThread }>("thread/read", { threadId: id });
-                if (thread.id === id && pathKey(thread.cwd) === pathKey(cwd) && thread.path
-                    && !thread.path.split(/[\\/]/).includes("archived_sessions")) {
+                const thread = indexed.get(id) ?? (await server.request<{ thread: CodexThread }>("thread/read", { threadId: id })).thread;
+                if (thread.id === id && matchesDirectory(thread) && thread.path &&
+                    !thread.path.split(/[\\/]/).includes("archived_sessions") &&
+                    (scoped || await belongsToCheckout(thread, file))) {
                     byId.set(id, thread);
-                    continue;
+                    if (!indexed.has(id) || scoped) continue;
                 }
             } catch (error) {
                 if (!/not found|no rollout/i.test(String(error))) {
-                    // Unloaded drafts can become readable again. Keep their marker and
-                    // continue with the other chats, including the indexed results.
-                    if (!/thread not loaded/i.test(String(error))) {
-                        console.warn("IntelliGit could not read Codex draft", id, error);
-                    }
+                    if (!/thread not loaded/i.test(String(error))) console.warn("IntelliGit could not read Codex draft", id, error);
                     continue;
                 }
             }
+            await rm(file, { force: true });
         }
-        await rm(marker, { force: true });
+    }
+    if ((await linkedWorktreeIdentity(cwd))?.marker !== identity?.marker) {
+        throw new Error("The worktree changed while loading Codex chats.");
     }
     return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
 }
@@ -117,9 +153,12 @@ export async function worktreeChatSummaries(storage: string, paths: string[]): P
 }
 
 async function createProjectChat(server: CodexAppServer, cwd: string, drafts: string, groupRoots?: string[]): Promise<CodexThread | undefined> {
+    const identity = await linkedWorktreeIdentity(cwd);
     const project = await selectProject(server, cwd, groupRoots);
     if (!project) return undefined;
-    await mkdir(drafts, { recursive: true });
+    if ((await linkedWorktreeIdentity(cwd))?.marker !== identity?.marker) throw new Error("The selected worktree changed.");
+    const scopedDrafts = identity ? identityDrafts(drafts, identity.marker) : drafts;
+    await mkdir(scopedDrafts, { recursive: true });
     const { thread, runtimeWorkspaceRoots } = await server.request<{ thread: CodexThread; runtimeWorkspaceRoots?: string[] }>("thread/start", {
         cwd, projectId: project.id, ...(groupRoots && { runtimeWorkspaceRoots: groupRoots }),
     });
@@ -133,7 +172,7 @@ async function createProjectChat(server: CodexAppServer, cwd: string, drafts: st
     // Persist the empty draft in its existing section. Setting a title here
     // would override Codex's first-message title with the checkout name.
     await server.request("thread/section/move", { threadId: thread.id, sectionId: thread.section?.id ?? null });
-    await writeFile(path.join(drafts, thread.id), "");
+    await writeFile(path.join(scopedDrafts, thread.id), "");
     return thread;
 }
 
@@ -212,7 +251,8 @@ export function registerCodexWorktree(context: vscode.ExtensionContext): void {
                             detail: chat.id, chat,
                         })), { title: "Resume Codex · " + path.basename(cwd), placeHolder: "Choose a chat (most recent first)" });
                         if (!selected) return;
-                        thread = selected.chat;
+                        thread = (await chatsForWorktree(server, cwd, drafts)).find(chat => chat.id === selected.chat.id);
+                        if (!thread) throw new Error("This chat is no longer available in the selected worktree.");
                     } else if (chats.length === 1) {
                         thread = chats[0];
                     } else if (!await vscode.window.showInformationMessage("No Codex chats for this worktree.", "Open in Codex")) return;

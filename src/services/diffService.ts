@@ -436,7 +436,7 @@ function isIntelliGitCommitDiffGitUri(uri: vscode.Uri): boolean {
 }
 
 function getCommitDiffSourceUriFromGitUri(uri: vscode.Uri): vscode.Uri | null {
-    const filePath = parseGitResourceQuery(uri)?.path?.trim();
+    const filePath = parseGitResourceQuery(uri)?.path;
     if (!filePath) return null;
     return vscode.Uri.file(filePath);
 }
@@ -445,7 +445,7 @@ function getCommitDiffSourceUri(uri: vscode.Uri): vscode.Uri | null {
     if (uri.scheme === GIT_SCHEME) {
         return getCommitDiffSourceUriFromGitUri(uri);
     }
-    const sourceFsPath = parseDiffDocumentQuery(uri)?.get("sourceFsPath")?.trim();
+    const sourceFsPath = parseDiffDocumentQuery(uri)?.get("sourceFsPath");
     if (!sourceFsPath) return null;
     return vscode.Uri.file(sourceFsPath);
 }
@@ -664,33 +664,33 @@ export function getCommitDiffEditorUri(ctx?: unknown): vscode.Uri | null {
 
 export function getCommitDiffFilePathFromUri(uri: vscode.Uri): string | null {
     if (uri.scheme === GIT_SCHEME) {
-        const originalPath = parseGitResourceQuery(uri)?.originalPath?.trim();
+        const originalPath = parseGitResourceQuery(uri)?.originalPath;
         if (!originalPath) return null;
         return assertRepoRelativePath(originalPath);
     }
     if (uri.scheme === DIFF_DOCUMENT_SCHEME) {
-        const originalPath = parseDiffDocumentQuery(uri)?.get("originalPath")?.trim();
+        const originalPath = parseDiffDocumentQuery(uri)?.get("originalPath");
         if (!originalPath) return null;
         return assertRepoRelativePath(originalPath);
     }
     if (uri.scheme !== DIFF_EDITABLE_SCHEME) return null;
     const rawPath =
-        parseDiffDocumentQuery(uri)?.get("path")?.trim() ??
-        uri.path.replace(/^\/+/, "").trim();
+        parseDiffDocumentQuery(uri)?.get("path") ??
+        uri.path.replace(/^\/+/, "");
     if (!rawPath) return null;
     return assertRepoRelativePath(rawPath);
 }
 
 export function getDiffOriginalFilePathFromUri(uri: vscode.Uri): string | null {
     if (uri.scheme === GIT_SCHEME) {
-        const originalPath = parseGitResourceQuery(uri)?.originalPath?.trim();
+        const originalPath = parseGitResourceQuery(uri)?.originalPath;
         if (!originalPath) return null;
         return assertRepoRelativePath(originalPath);
     }
     if (uri.scheme !== DIFF_DOCUMENT_SCHEME && uri.scheme !== DIFF_EDITABLE_SCHEME) return null;
     const rawPath =
-        new URLSearchParams(uri.query).get("path")?.trim() ??
-        uri.path.replace(/^\/+/, "").trim();
+        new URLSearchParams(uri.query).get("path") ??
+        uri.path.replace(/^\/+/, "");
     if (!rawPath) return null;
     return assertRepoRelativePath(rawPath);
 }
@@ -699,6 +699,8 @@ export function getCommitDiffSourceFileUri(
     uri: vscode.Uri,
     repoRoot: vscode.Uri,
 ): vscode.Uri | null {
+    const source = getCommitDiffSourceUri(uri);
+    if (source) return source;
     const filePath = getCommitDiffFilePathFromUri(uri);
     if (!filePath) return null;
     return vscode.Uri.joinPath(repoRoot, filePath);
@@ -735,11 +737,11 @@ export function getCommitInfoFileContext(value: unknown): CommitInfoFileContext 
         repoRoot?: unknown;
     };
     if (typeof maybe.filePath !== "string" || typeof maybe.commitHash !== "string") return null;
-    const filePath = maybe.filePath.trim();
+    const filePath = maybe.filePath;
     const commitHash = maybe.commitHash.trim();
     const commitShortHash =
         typeof maybe.commitShortHash === "string" ? maybe.commitShortHash.trim() : undefined;
-    const repoRoot = typeof maybe.repoRoot === "string" ? maybe.repoRoot.trim() : undefined;
+    const repoRoot = typeof maybe.repoRoot === "string" ? maybe.repoRoot : undefined;
     if (!filePath || !commitHash) return null;
     return { filePath, commitHash, commitShortHash, repoRoot };
 }

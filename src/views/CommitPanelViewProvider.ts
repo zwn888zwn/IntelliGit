@@ -648,7 +648,9 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 const repository = this.getRepositoryEntry(root);
                 const name = repository.info.relativePath ?? repository.info.name;
                 const git = repository.gitOps;
+                let pushBranch = "";
                 try {
+                    if (push) pushBranch = await git.getPushBranch();
                     if (selected) {
                         await this.commitCheckedFiles(repository, paths, message, amend);
                     } else {
@@ -661,13 +663,17 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 }
                 if (push) {
                     const head = await git.getPushHead().catch(() => "");
+                    if (!pushBranch || head.split("\n")[1] !== `refs/heads/${pushBranch}`) {
+                        void vscode.window.showWarningMessage(`${name}: Committed locally. Push requires the same local branch to remain checked out.`);
+                        continue;
+                    }
                     try {
-                        pushed.push({ name, output: await git.push() });
+                        pushed.push({ name, output: await git.push(pushBranch) });
                     } catch (error) {
                         if (error instanceof UpstreamPushDeclinedError) {
                             void vscode.window.showInformationMessage(`${name}: Committed locally. Push canceled.`);
                         } else {
-                            void this.reportPushFailure(repository, head, error);
+                            void this.reportPushFailure(repository, pushBranch, head, error);
                         }
                     }
                 }
@@ -692,7 +698,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         }
     }
 
-    private async reportPushFailure(repository: RepositoryEntry, head: string, error: unknown): Promise<void> {
+    private async reportPushFailure(repository: RepositoryEntry, branch: string, head: string, error: unknown): Promise<void> {
         const name = repository.info.name;
         const hash = head.split("\n")[0].slice(0, 8);
         const message = `${name}: Committed locally${hash ? " (" + hash + ")" : ""}. Push failed: ${getErrorMessage(error)}`;
@@ -704,7 +710,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 void vscode.window.showWarningMessage(`${name}: The branch or commit has changed. Push from the branch you want to publish.`);
                 return;
             }
-            const output = await runWithNotificationProgress("Pushing...", () => repository.gitOps.push());
+            const output = await runWithNotificationProgress("Pushing...", () => repository.gitOps.push(branch));
             void showPushSuccessWithRequestLink(`Pushed ${name} successfully.`, output);
         } catch (retryError) {
             void vscode.window.showErrorMessage(`${name}: Push failed: ${getErrorMessage(retryError)}`);

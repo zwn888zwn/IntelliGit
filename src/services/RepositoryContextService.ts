@@ -73,7 +73,7 @@ export class RepositoryContextService {
                 continue;
             }
 
-            const executor = new GitExecutor(root);
+            const executor = new GitExecutor(root, true);
             const gitOps = new GitOps(executor, undefined, {
                 repoId: info.repoId,
                 repoRoot: info.root,

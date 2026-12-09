@@ -71,6 +71,7 @@ import {
     buildWorktreeAddArgs,
     buildWorktreeRemoveArgs,
     cleanupRemovedWorktreeDirectory,
+    removeGeneratedWorktreeWorkspace,
     copyWorktreeLocalFiles,
     copyWorktreeWorkspaceFile,
     findWorktreeWorkspacePath,
@@ -80,7 +81,7 @@ import {
     sanitizeWorktreeNamePart,
     getWorktreeWorkspacePath,
     isCurrentWorktreePath,
-    parseWorktreeListPorcelain,
+    listGitWorktrees,
     resolveAndValidateWorktreeTarget,
     resolveRemoteBranchTarget,
 } from "./services/worktreeService";
@@ -236,7 +237,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const requireCurrentRepository = () => repositoryService.requireCurrentRepository();
     const resolveRepositoryForEditorContext = (ctx?: unknown) => {
         const fileUri = getEditorContextFileUri(ctx);
-        return repositoryService.getRepositoryForUri(fileUri ?? undefined) ?? getCurrentRepository();
+        return fileUri ? repositoryService.getRepositoryForUri(fileUri) : getCurrentRepository();
     };
     const getCommitDiffNavigationForEditor = (
         editor: vscode.TextEditor | null | undefined,
@@ -330,7 +331,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const resolveRepositoryForResourceContext = (ctx?: unknown) => {
         const fileUri = getFileUriFromCommandContext(ctx);
         if (fileUri) {
-            return repositoryService.getRepositoryForUri(fileUri) ?? getCurrentRepository();
+            return repositoryService.getRepositoryForUri(fileUri);
         }
         return getCurrentRepository();
     };
@@ -407,9 +408,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         filePath: string,
         navigation: ActiveCommitDiffNavigation,
     ): Promise<void> => {
-        const repository =
-            repositoryService.listRepositories().find((entry) => entry.root === navigation.repoRoot) ??
-            requireCurrentRepository();
+        const repository = requireRepository(navigation.repoRoot);
         const result = await openCommitFileDiff(
             navigation.commitHash,
             filePath,
@@ -779,12 +778,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 return;
             }
             const targetRepository =
-                (repoRoot
-                    ? repositoryService.listRepositories().find((entry) => entry.root === repoRoot)
-                    : null) ?? getCurrentRepository();
-            if (!targetRepository) return;
-            const branches = await getBranchesForRepository(targetRepository);
-            const branch = branches.find((b) => b.name === branchName);
+                repoRoot === undefined
+                    ? getCurrentRepository()
+                    : repositoryService.listRepositories().find(entry => entry.root === repoRoot);
+            if (!targetRepository) {
+                vscode.window.showWarningMessage("The selected repository is no longer open.");
+                return;
+            }
+            const branches = await targetRepository.gitOps.getBranches();
+            const branch = branches.find(branch => branch.name === branchName);
             if (!branch) return;
             if (action === "openWorktree") {
                 await openWorktreeForBranch(targetRepository, branch);
@@ -798,7 +800,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 await openNewWorktreeDialog(targetRepository, branch);
                 return;
             }
-            const item: { branch: Branch } = { branch };
+            const item = { branch, repoRoot: targetRepository.root };
             await vscode.commands.executeCommand(`intelligit.${action}`, item);
         }),
     );
@@ -832,9 +834,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 repositoryService.switchRepository(targetRepository.root);
                 await applyCurrentRepositoryContext({ resetGraph: true });
             }
-            const currentBranch = currentBranches.find(
-                (branch) => branch.isCurrent && !branch.isRemote,
-            );
             switch (action) {
                 case "switchRepository":
                     return;
@@ -846,6 +845,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                         await checkoutRefInAllRepositories(refName);
                         return;
                     }
+                    if (!targetRepository) return;
                     const revision =
                         refName ??
                         (await vscode.window.showInputBox({
@@ -856,7 +856,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     const trimmed = revision?.trim();
                     if (!trimmed) return;
                     try {
-                        await executor.run(["checkout", trimmed]);
+                        await targetRepository.executor.run(["checkout", trimmed]);
                         vscode.window.showInformationMessage(`Checked out ${trimmed}`);
                         await vscode.commands.executeCommand("intelligit.refresh");
                     } catch (error) {
@@ -866,25 +866,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     return;
                 }
                 case "updateProject":
-                    if (currentBranch) {
-                        await vscode.commands.executeCommand("intelligit.updateBranch", {
-                            branch: currentBranch,
+                case "push": {
+                    if (!targetRepository) return;
+                    const name = (await targetRepository.executor.run(["branch", "--show-current"])).trim();
+                    if (name) {
+                        const command = action === "push" ? "pushBranch" : "updateBranch";
+                        await vscode.commands.executeCommand(`intelligit.${command}`, {
+                            branch: { name },
+                            repoRoot: targetRepository.root,
                         });
                     }
                     return;
-                case "push":
-                    if (currentBranch) {
-                        await vscode.commands.executeCommand("intelligit.pushBranch", {
-                            branch: currentBranch,
-                        });
-                    }
-                    return;
+                }
                 case "newBranch":
                     await createBranchFromPopup(targetRepository);
                     return;
                 case "newWorktree": {
                     if (!targetRepository) return;
-                    const branches = await getBranchesForRepository(targetRepository);
+                    const branches = await targetRepository.gitOps.getBranches();
                     const branch =
                         branches.find((item) => item.isCurrent && !item.isRemote) ??
                         branches.find((item) => !item.isRemote) ??
@@ -951,7 +950,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }));
     }
     let batchSequence = 0;
-    let batch: { id: number; created: Map<string, string>; branch?: string; workspace?: string; busy: boolean } | undefined;
+    let batch: { id: number; created: Map<string, { path: string; marker: string | null }>; branch?: string; workspace?: string; busy: boolean } | undefined;
     context.subscriptions.push(commitGraph.onBatchWorktrees(handleBatchWorktrees));
     context.subscriptions.push(commitGraph.onCreateWorktree(handleCreateWorktreeRequest));
     context.subscriptions.push(commitGraph.onOpenWorktree(handleOpenWorktreeRequest));
@@ -961,14 +960,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         commitGraph.onCommitAction(async (payload) => {
             const action = payload.action;
             const hash = payload.hash;
-            const repoRoot = "repoRoot" in payload ? payload.repoRoot : requireCurrentRepository().root;
             try {
-                if ((action === "squashCommits" || action === "editCommitMessage" || action === "dropCommit" || action === "undoCommit") && !repositoryService.listRepositories().some((entry) => entry.root === repoRoot)) {
-                    throw new Error("The selected repository is no longer available.");
-                }
-                const repository =
-                    repositoryService.listRepositories().find((entry) => entry.root === repoRoot) ??
-                    requireCurrentRepository();
+                const repository = requireRepository(payload.repoRoot);
                 await handleCommitContextAction({
                     action,
                     hash,
@@ -977,7 +970,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     executor: repository.executor,
                     gitOps: repository.gitOps,
                     repoRoot: repository.root,
-                    currentBranches,
                     refreshAll: () => refreshService.refreshAll(),
                 });
             } catch (error) {
@@ -994,9 +986,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         repoRoot: string;
     }): Promise<void> => {
         try {
-            const repository =
-                repositoryService.listRepositories().find((entry) => entry.root === params.repoRoot) ??
-                requireCurrentRepository();
+            const repository = requireRepository(params.repoRoot);
             const detail =
                 currentCommitDetail?.hash === params.commitHash &&
                 currentCommitDetail.repoRoot === repository.root
@@ -1061,16 +1051,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         currentCommitDetail = null;
     };
 
-    async function getBranchesForRepository(repository: RepositoryEntry): Promise<Branch[]> {
-        return repository.root === getCurrentRepository()?.root
-            ? currentBranches
-            : await repository.gitOps.getBranches();
-    }
-
     async function listWorktrees(repository: RepositoryEntry): Promise<GitWorktree[]> {
-        return parseWorktreeListPorcelain(
-            await repository.executor.run(["worktree", "list", "--porcelain"]),
-        );
+        return listGitWorktrees(repository.executor);
     }
 
     async function refreshRepositoryWorktrees(repository: RepositoryEntry): Promise<GitWorktree[]> {
@@ -1135,6 +1117,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const worktrees = await refreshRepositoryWorktrees(repository);
             const worktree = findWorktreeByPath(worktrees, payload.path);
             if (!worktree) throw new Error(`Worktree was not found: ${payload.path}`);
+            if (worktree.prunable || (payload.marker !== undefined && payload.marker !== worktree.marker)) {
+                throw new Error("The worktree changed. Reopen Worktrees and try again.");
+            }
             if (payload.codexAction === "openGroupInCodex") {
                 const groups = await getWorktreeGroups([worktree.path]);
                 const group = groups[worktree.path]?.find(candidate => candidate.id === payload.groupId);
@@ -1153,7 +1138,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
     }
 
-    async function handleDeleteWorktreeRequest(payload: { repoRoot: string; path: string }): Promise<void> {
+    async function handleDeleteWorktreeRequest(payload: WorktreePathPayload): Promise<void> {
         try {
             const repository = repositoryService
                 .listRepositories()
@@ -1163,15 +1148,35 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const worktrees = await listWorktrees(repository);
             const worktree = findWorktreeByPath(worktrees, payload.path);
             if (!worktree) throw new Error(`Worktree was not found: ${payload.path}`);
-            if (isCurrentWorktreePath(repository.root, worktree.path)) {
-                throw new Error("The current worktree cannot be deleted from this window.");
+            const actualPath = await fs.realpath(worktree.path).catch(() => worktree.path);
+            const openRoots = await Promise.all(repositoryService.listRepositories().map(entry =>
+                fs.realpath(entry.root).catch(() => entry.root)));
+            if (openRoots.some(root => isCurrentWorktreePath(root, actualPath))) {
+                throw new Error("A worktree open in this window cannot be deleted.");
             }
 
+            const marker = await worktreeMarker(worktree.path).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+                return undefined;
+            });
+            const changedMessage = "The worktree changed. Reopen Worktrees and try again.";
+            if (marker !== payload.marker) throw new Error(changedMessage);
+            const originalDirectory = await fs.lstat(worktree.path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+                return null;
+            });
             const remove = (force: boolean) => runWithNotificationProgress(
                 `Deleting worktree ${path.basename(worktree.path)}...`,
-                () => repository.executor.run(force
-                    ? ["worktree", "remove", "--force", worktree.path]
-                    : buildWorktreeRemoveArgs(worktree.path)),
+                async () => {
+                    const currentMarker = await worktreeMarker(worktree.path).catch((error: NodeJS.ErrnoException) => {
+                        if (error.code !== "ENOENT") throw error;
+                        return undefined;
+                    });
+                    if (marker !== currentMarker || (force && !currentMarker)) throw new Error(changedMessage);
+                    return repository.executor.run(force
+                        ? ["worktree", "remove", "--force", worktree.path]
+                        : buildWorktreeRemoveArgs(worktree.path));
+                },
             );
             let removalError: unknown;
             try {
@@ -1211,13 +1216,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
             let cleanupWarning: string | undefined;
             try {
-                await cleanupRemovedWorktreeDirectory(worktree.path);
+                await cleanupRemovedWorktreeDirectory(worktree.path, originalDirectory);
             } catch (error) {
                 cleanupWarning = `Worktree unregistered; directory kept at ${worktree.path}: ${getErrorMessage(error)}`;
             }
             const workspacePath = getWorktreeWorkspacePath(worktree.path);
             try {
-                await fs.unlink(workspacePath);
+                if (marker) await removeGeneratedWorktreeWorkspace(worktree.path, marker);
             } catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
                     vscode.window.showWarningMessage(
@@ -1319,12 +1324,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (!session || request.id !== session.id || session.busy) return;
         session.busy = true;
         const result: BatchWorktreeResult = { id: session.id, created: {}, errors: {} };
+        const verifyCreatedWorktrees = async () => {
+            for (const checkout of session.created.values()) {
+                const marker = await worktreeMarker(checkout.path).catch(() => null);
+                if (!marker || marker !== checkout.marker) {
+                    throw new Error(`A worktree from this batch changed at ${checkout.path}. Reopen Worktrees before retrying.`);
+                }
+            }
+        };
         try {
             if (!vscode.workspace.isTrusted) throw new Error("Workspace trust is required to create worktrees.");
             const name = request.branch.trim();
             if (!isValidBranchName(name) || (session.branch && session.branch !== name)) {
                 throw new Error("Choose a valid new branch for the batch.");
             }
+            await verifyCreatedWorktrees();
             const plans: Awaited<ReturnType<typeof prepareWorktree>>[] = [];
             const gitDirs = new Set<string>();
             const paths = new Set<string>();
@@ -1354,7 +1368,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             for (const plan of plans) {
                 try {
                     const added = await addPreparedWorktree(plan, false);
-                    session.created.set(plan.repository.root, added.path);
+                    session.created.set(plan.repository.root, {
+                        path: added.path, marker: await worktreeMarker(added.path).catch(() => null),
+                    });
                     session.branch = name;
                     session.workspace = undefined;
                     for (const warning of added.warnings) void vscode.window.showWarningMessage(warning);
@@ -1365,16 +1381,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (Object.keys(result.errors).length) return;
             if (!session.created.size) throw new Error("Select at least one repository.");
 
+            await verifyCreatedWorktrees();
             // Give the shared workspace its own lifetime, independent of any member's delete action.
             if (!session.workspace) {
                 const storage = path.join(context.globalStorageUri.fsPath, "workspaces");
                 await fs.mkdir(storage, { recursive: true });
                 const directory = await fs.mkdtemp(path.join(storage, "batch-"));
                 const file = path.join(directory, "worktrees-" + sanitizeWorktreeNamePart(name) + ".code-workspace");
-                const folders = Array.from(session.created, ([root, target]) => ({ name: path.basename(root), path: target }));
+                const members = Array.from(session.created, ([root, target]) => ({ name: path.basename(root), ...target }));
+                const folders = members.map(({ name, path }) => ({ name, path }));
                 await fs.writeFile(file, JSON.stringify({ folders }, null, 2) + "\n", { flag: "wx" });
                 if (folders.length > 1) {
-                    const members = await Promise.all(folders.map(async folder => ({ ...folder, marker: await worktreeMarker(folder.path) })));
                     await fs.writeFile(path.join(directory, "members.json"), JSON.stringify({ folders: members }), { flag: "wx" });
                 }
                 session.workspace = file;
@@ -1386,7 +1403,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             result.message = getErrorMessage(error);
         } finally {
             session.busy = false;
-            result.created = Object.fromEntries(session.created);
+            result.created = Object.fromEntries(Array.from(session.created, ([root, checkout]) => [root, checkout.path]));
             commitGraph.setBatchWorktreeResult(result);
         }
     }
@@ -1400,7 +1417,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
 
         const branches = await repository.gitOps.getBranches();
-        const branch = branches.find((item) => item.name === payload.branchName);
+        const branch = branches.find(branch => branch.name === payload.branchName);
         if (!branch) {
             throw new Error(`Branch '${payload.branchName}' was not found.`);
         }
@@ -1412,26 +1429,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
         if (newBranchName) {
             await repository.executor.run(["check-ref-format", "--branch", newBranchName]);
-            const conflict = branches.find(b => !b.isRemote && (b.name === newBranchName ||
-                b.name.startsWith(newBranchName + "/") || newBranchName.startsWith(b.name + "/")));
-            if (conflict) throw new Error(`Branch '${newBranchName}' conflicts with local branch '${conflict.name}'.`);
+            const conflict = branches.filter(branch => !branch.isRemote).map(branch => branch.refName ?? branch.name)
+                .find(name => name === newBranchName || name.startsWith(newBranchName + "/") || newBranchName.startsWith(name + "/"));
+            if (conflict) throw new Error(`Branch '${newBranchName}' conflicts with local branch '${conflict}'.`);
         }
 
         const targetPath = await resolveAndValidateWorktreeTarget(
             payload.location,
             payload.projectName,
         );
-        // Deletion also removes this companion file; never adopt a pre-existing one.
-        const companion = getWorktreeWorkspacePath(targetPath);
-        try {
-            await fs.lstat(companion);
-            throw new Error(`Workspace file already exists: ${companion}`);
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        const worktrees = parseWorktreeListPorcelain(
-            await repository.executor.run(["worktree", "list", "--porcelain"]),
-        );
+        const worktrees = await listWorktrees(repository);
         const checkout = newBranchName ? undefined : defaultWorktreeCheckout(branch, branches, worktrees);
         if (checkout?.error) throw new Error(checkout.error);
 
@@ -1449,7 +1456,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const warnings: string[] = [];
         const remoteTarget = resolveRemoteBranchTarget(branch);
         await runWithNotificationProgress(`Creating worktree ${path.basename(targetPath)}...`, async () => {
-            let base = branch.name;
+            const sourceName = branch.refName ?? branch.name;
+            let base = `refs/heads/${sourceName}`;
             if (remoteTarget) {
                 const trackingRef = `refs/remotes/${remoteTarget.remote}/${remoteTarget.remoteBranch}`;
                 await repository.executor.run([
@@ -1458,16 +1466,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 ]);
                 base = trackingRef;
             }
-            if ((!branch.isRemote && branch.name === "master") ||
+            if ((!branch.isRemote && sourceName === "master") ||
                 (remoteTarget && checkout?.name === "master" && !checkout.createTrackingBranch)) {
                 base = await syncWorktreeMaster(repository.executor, worktrees);
             }
-            await repository.executor.run(buildWorktreeAddArgs({
-                targetPath,
-                fromBranch: checkout && !checkout.createTrackingBranch ? checkout.name : base,
-                newBranchName: checkout?.createTrackingBranch ? checkout.name : newBranchName,
-                track: checkout?.createTrackingBranch,
-            }));
+            const fromBranch = checkout && !checkout.createTrackingBranch ? checkout.name : base;
+            const createdBranch = checkout?.createTrackingBranch ? checkout.name : newBranchName;
+            try {
+                await repository.executor.run(buildWorktreeAddArgs({
+                    targetPath, fromBranch, newBranchName: createdBranch, track: checkout?.createTrackingBranch,
+                }));
+            } catch (error) {
+                // Git registers the checkout before invoking post-checkout. A hook
+                // failure can therefore leave a usable worktree despite a failed exit.
+                const expectedHead = await repository.executor.run(["rev-parse", "--verify", fromBranch]).catch(() => "");
+                const registered = await listWorktrees(repository).then(trees => findWorktreeByPath(trees, targetPath), () => null);
+                if (!registered || registered.branch !== (createdBranch ?? checkout?.name) ||
+                    !registered.head || registered.head !== expectedHead.trim() ||
+                    !await worktreeMarker(registered.path).catch(() => null)) throw error;
+                warnings.push(`Worktree registered at ${targetPath}, but Git reported an error: ${getErrorMessage(error)}`);
+            }
         });
 
         try {
@@ -1510,11 +1528,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const repositories = repositoryService.listRepositories();
         const targets: Array<{ repository: (typeof repositories)[number]; branch: Branch; branches: Branch[] }> = [];
         for (const repository of repositories) {
-            const branches =
-                repository.root === getCurrentRepository()?.root
-                    ? currentBranches
-                    : await repository.gitOps.getBranches();
-            const branch = branches.find((item) => item.name === branchName);
+            const branches = await repository.gitOps.getBranches();
+            const branch = branches.find(branch => branch.name === branchName);
             if (!branch) {
                 vscode.window.showErrorMessage(
                     `Checkout failed: '${branchName}' does not exist in ${repository.info.name}.`,
@@ -1568,11 +1583,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }> = [];
 
         for (const repository of repositories) {
-            const branches =
-                repository.root === getCurrentRepository()?.root
-                    ? currentBranches
-                    : await repository.gitOps.getBranches();
-            const branch = branches.find((item) => item.name === branchName);
+            const branches = await repository.gitOps.getBranches();
+            const branch = branches.find(branch => branch.name === branchName);
             if (!branch) {
                 vscode.window.showErrorMessage(
                     `Action failed: '${branchName}' does not exist in ${repository.info.name}.`,
@@ -1588,7 +1600,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             let tracked;
             if (action === "updateBranch") {
                 try {
-                    tracked = (await readBranchTracking(repository.executor, branch.name)).upstream ?? undefined;
+                    tracked = (await readBranchTracking(repository.executor, branch.refName ?? branch.name)).upstream ?? undefined;
                     if (!tracked) throw new Error(`No tracked remote branch configured for '${branch.name}'.`);
                 } catch (error) {
                     vscode.window.showErrorMessage(`Update failed in ${repository.info.name}: ${getErrorMessage(error)}`);
@@ -1599,7 +1611,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 repository,
                 branch,
                 branches,
-                currentBranchName: branches.find((item) => item.isCurrent)?.name,
+                currentBranchName: (await repository.executor.run(["branch", "--show-current"])).trim() || undefined,
                 tracked,
             });
         }
@@ -1663,7 +1675,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                                     openConflictSession, () => refreshService.refreshConflictUi())) return false;
                                 break;
                             case "pushBranch":
-                                pushOutputs.push(await target.repository.gitOps.push(target.branch.name));
+                                pushOutputs.push(await target.repository.gitOps.push(target.branch.refName ?? target.branch.name));
                                 break;
                         }
                     }
@@ -1741,9 +1753,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             selectedRoots = picked.roots;
         }
 
-        const currentBranchName = currentBranches.find(
-            (branch) => branch.isCurrent && !branch.isRemote,
-        )?.name;
+        const currentBranchName = preferredRepository
+            ? (await preferredRepository.executor.run(["branch", "--show-current"])).trim() || undefined
+            : undefined;
         const branchName = await vscode.window.showInputBox({
             prompt: "New branch from current branch",
             value: currentBranchName,
@@ -1764,7 +1776,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const targets = repositories.filter((repository) => roots.includes(repository.root));
         for (const repository of targets) {
             const branches = await repository.gitOps.getBranches();
-            if (branches.some((branch) => !branch.isRemote && branch.name === trimmed)) {
+            if (branches.some((branch) => !branch.isRemote && (branch.refName ?? branch.name) === trimmed)) {
                 vscode.window.showErrorMessage(
                     `Failed to create branch: '${trimmed}' already exists in ${repository.info.name}.`,
                 );
@@ -1774,7 +1786,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         try {
             await runWithNotificationProgress(`Creating ${trimmed}...`, async () => {
                 for (const repository of targets) {
-                    await repository.executor.run(["checkout", "-b", trimmed]);
+                    await repository.executor.run(["checkout", "--no-track", "-b", trimmed]);
                 }
             });
             vscode.window.showInformationMessage(
@@ -2120,12 +2132,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     // --- Branch action commands ---
 
+    function requireRepository(root?: string) {
+        if (root === undefined) return requireCurrentRepository();
+        const repository = repositoryService.listRepositories().find(entry => entry.root === root);
+        if (!repository) throw new Error("The selected repository is no longer available.");
+        return repository;
+    }
+
     const branchCommands = createBranchCommands({
-        requireCurrentRepository,
-        executor,
-        gitOps,
-        getCurrentBranchName: () => currentBranches.find((b) => b.isCurrent)?.name,
-        getCurrentBranches: () => currentBranches,
+        requireRepository,
         openConflictSession,
         refreshConflictUi: () => refreshService.refreshConflictUi(),
         finalizeMergeIfReady,
@@ -2136,7 +2151,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             vscode.commands.registerCommand(cmd.id, (item: unknown) => {
                 const validated =
                     item && typeof item === "object" && "branch" in item
-                        ? (item as { branch?: Branch })
+                        ? (item as { branch?: Branch; repoRoot?: string })
                         : { branch: undefined };
                 return cmd.handler(validated);
             }),
@@ -2150,10 +2165,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             "intelligit.commitFileCompareWithLocal",
             async (ctx: unknown) => {
                 const fileCtx = getCommitInfoFileContext(ctx);
-                const repository =
-                    (fileCtx?.repoRoot
-                        ? repositoryService.listRepositories().find((entry) => entry.root === fileCtx.repoRoot)
-                        : null) ?? requireCurrentRepository();
+                const repository = requireRepository(fileCtx?.repoRoot);
                 await compareCommitInfoFileWithLocal(
                     ctx,
                     repository.root,
@@ -2166,10 +2178,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             "intelligit.commitFileCherryPickChange",
             async (ctx: unknown) => {
                 const fileCtx = getCommitInfoFileContext(ctx);
-                const repository =
-                    (fileCtx?.repoRoot
-                        ? repositoryService.listRepositories().find((entry) => entry.root === fileCtx.repoRoot)
-                        : null) ?? requireCurrentRepository();
+                const repository = requireRepository(fileCtx?.repoRoot);
                 await applySelectedCommitFileChange(ctx, "cherry-pick", repository.executor, () =>
                     refreshService.refreshConflictUi(),
                 );
@@ -2179,10 +2188,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             "intelligit.commitFileRevertChange",
             async (ctx: unknown) => {
                 const fileCtx = getCommitInfoFileContext(ctx);
-                const repository =
-                    (fileCtx?.repoRoot
-                        ? repositoryService.listRepositories().find((entry) => entry.root === fileCtx.repoRoot)
-                        : null) ?? requireCurrentRepository();
+                const repository = requireRepository(fileCtx?.repoRoot);
                 await applySelectedCommitFileChange(ctx, "revert", repository.executor, () =>
                     refreshService.refreshConflictUi(),
                 );
@@ -2198,17 +2204,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                           ? [ctx.filePath]
                           : [];
                 if (paths.length === 0) return;
-                const confirm = await vscode.window.showWarningMessage(
-                    paths.length === 1 ? `Rollback ${paths[0]}?` : `Rollback ${paths.length} file(s)?`,
-                    { modal: true },
-                    "Rollback",
-                );
-                if (confirm !== "Rollback") return;
                 try {
-                    const repository =
-                        (ctx.repoRoot
-                            ? repositoryService.listRepositories().find((entry) => entry.root === ctx.repoRoot)
-                            : null) ?? requireCurrentRepository();
+                    const repository = requireRepository(ctx.repoRoot);
+                    const confirm = await vscode.window.showWarningMessage(
+                        paths.length === 1 ? `Rollback ${paths[0]}?` : `Rollback ${paths.length} file(s)?`,
+                        { modal: true },
+                        "Rollback",
+                    );
+                    if (confirm !== "Rollback") return;
+                    requireRepository(repository.root);
                     await repository.gitOps.rollbackFiles(paths);
                     vscode.window.showInformationMessage("Changes rolled back.");
                 } catch (error) {
@@ -2224,10 +2228,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             "intelligit.fileJumpToSource",
             async (ctx: { filePath?: string; repoRoot?: string }) => {
                 if (!ctx?.filePath) return;
-                const repository =
-                    (ctx.repoRoot
-                        ? repositoryService.listRepositories().find((entry) => entry.root === ctx.repoRoot)
-                        : null) ?? requireCurrentRepository();
+                const repository = requireRepository(ctx.repoRoot);
                 const uri = vscode.Uri.joinPath(
                     repository.uri,
                     assertRepoRelativePath(ctx.filePath),
@@ -2258,6 +2259,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             async (ctx: { filePath?: string; repoRoot?: string }) => {
                 if (!ctx?.filePath) return;
                 const safePath = assertRepoRelativePath(ctx.filePath);
+                const repository = requireRepository(ctx.repoRoot);
                 const confirm = await vscode.window.showWarningMessage(
                     `Delete ${safePath}?`,
                     { modal: true },
@@ -2265,10 +2267,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 );
                 if (confirm !== "Delete") return;
 
-                const repository =
-                    (ctx.repoRoot
-                        ? repositoryService.listRepositories().find((entry) => entry.root === ctx.repoRoot)
-                        : null) ?? requireCurrentRepository();
+                requireRepository(repository.root);
                 const deleted = await deleteFileWithFallback(
                     repository.gitOps,
                     repository.uri,
@@ -2285,10 +2284,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             async (ctx: { filePath?: string; repoRoot?: string }) => {
                 if (!ctx?.filePath) return;
                 try {
-                    const repository =
-                        (ctx.repoRoot
-                            ? repositoryService.listRepositories().find((entry) => entry.root === ctx.repoRoot)
-                            : null) ?? requireCurrentRepository();
+                    const repository = requireRepository(ctx.repoRoot);
                     await repository.gitOps.shelveSave([ctx.filePath]);
                     vscode.window.showInformationMessage(`Shelved ${ctx.filePath}.`);
                 } catch (error) {
@@ -2305,10 +2301,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             async (ctx: { filePath?: string; repoRoot?: string }) => {
                 if (!ctx?.filePath) return;
                 try {
-                    const repository =
-                        (ctx.repoRoot
-                            ? repositoryService.listRepositories().find((entry) => entry.root === ctx.repoRoot)
-                            : null) ?? requireCurrentRepository();
+                    const repository = requireRepository(ctx.repoRoot);
                     const history = await repository.gitOps.getFileHistory(ctx.filePath);
                     const doc = await vscode.workspace.openTextDocument({
                         content: history || "No history found.",

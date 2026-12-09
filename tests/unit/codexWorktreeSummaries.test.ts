@@ -43,3 +43,24 @@ it("keeps indexed chats when a draft is unloaded or another worktree fails to li
         await rm(root, { recursive: true, force: true });
     }
 });
+
+it("only counts chats created for the current checkout after a worktree path is reused", async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "intelligit-reused-worktree-")));
+    const cwd = path.join(root, "linked");
+    const old = "01900000-0000-7000-8000-000000000001";
+    const recent = "01900000-0000-7000-8000-000000000002";
+    try {
+        await mkdir(cwd);
+        await writeFile(path.join(cwd, ".git"), "gitdir: recreated");
+        const now = Math.ceil(Date.now() / 1000);
+        rpc.list.mockResolvedValue([
+            { id: old, cwd, name: "Previous checkout", updatedAt: now + 100, createdAt: now - 300 },
+            { id: recent, cwd, name: "Current checkout", updatedAt: now, createdAt: now },
+        ]);
+        expect(await worktreeChatSummaries(root, [cwd])).toEqual({
+            [cwd]: { count: 1, threadId: recent, title: "Current checkout" },
+        });
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});

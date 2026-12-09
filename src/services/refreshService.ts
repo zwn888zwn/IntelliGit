@@ -128,10 +128,9 @@ export class RefreshService implements vscode.Disposable {
         try {
             const stat = fs.statSync(dotGit);
             if (stat.isFile()) {
-                const content = fs.readFileSync(dotGit, "utf8").trim();
-                const match = content.match(/^gitdir:\s*(.+)$/);
-                if (match) {
-                    const gitDir = match[1];
+                const content = fs.readFileSync(dotGit, "utf8").replace(/[\r\n]+$/, "");
+                if (content.startsWith("gitdir: ") && content.length > "gitdir: ".length) {
+                    const gitDir = content.slice("gitdir: ".length);
                     return path.isAbsolute(gitDir) ? gitDir : path.resolve(repoRoot, gitDir);
                 }
             }
@@ -143,7 +142,7 @@ export class RefreshService implements vscode.Disposable {
 
     private resolveCommonGitDir(gitDir: string): string {
         try {
-            const commonDir = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+            const commonDir = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").replace(/[\r\n]+$/, "");
             if (commonDir) {
                 return path.isAbsolute(commonDir)
                     ? commonDir
@@ -200,11 +199,13 @@ export class RefreshService implements vscode.Disposable {
                         stashLog.onDidCreate(refreshStash), stashLog.onDidChange(refreshStash),
                         stashLog.onDidDelete(refreshStash), stashLog,
                     );
+                    this.watchReftable(commonGitDir);
                     watchedWorktreeRoots.add(commonGitDir);
                 } catch {
                     /* common git dir may not be watchable */
                 }
             }
+            if (gitDir !== commonGitDir) this.watchReftable(gitDir);
             try {
                 const dirWatcher = fs.watch(gitDir, (_event, filename) => {
                     if (!filename) {
@@ -245,6 +246,20 @@ export class RefreshService implements vscode.Disposable {
             } catch {
                 /* refs dir may not exist yet or may not be watchable */
             }
+        }
+    }
+
+    private watchReftable(gitDir: string): void {
+        try {
+            const tables = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(
+                vscode.Uri.file(gitDir), "reftable/tables.list",
+            ));
+            const refresh = () => this.debouncedFullRefresh();
+            this.gitWatcherDisposables.push(
+                tables.onDidCreate(refresh), tables.onDidChange(refresh), tables.onDidDelete(refresh), tables,
+            );
+        } catch {
+            /* the Git directory may not be watchable */
         }
     }
 

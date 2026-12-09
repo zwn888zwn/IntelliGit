@@ -4,7 +4,7 @@
 
 import * as path from "path";
 import * as vscode from "vscode";
-import { firstPushRemote, readBranchTracking } from "../git/branchTracking";
+import { resolveBranchPush } from "../git/branchTracking";
 import { GitExecutor } from "../git/executor";
 import { GitOps } from "../git/operations";
 import { prepareSquash, applySquash, prepareReword, applyReword, prepareLocalCommitRange, checkLocalCommitRange, undoRewrite, type RewriteReceipt } from "../git/squash";
@@ -21,8 +21,8 @@ import {
     getCommitParentHashes,
     getCheckedOutBranchName,
     pickMainlineParent,
+    readCheckoutHead,
 } from "../services/gitHelpers";
-import type { Branch } from "../types";
 
 function assertNever(value: never): never {
     throw new Error(`Unhandled commit action: ${String(value)}`);
@@ -35,11 +35,10 @@ export async function handleCommitContextAction(params: {
     executor: GitExecutor;
     gitOps: GitOps;
     repoRoot: string;
-    currentBranches: Branch[];
     refreshAll: () => Promise<void>;
     editHistoryMessage: (prompt: EditHistoryPrompt) => Promise<string | undefined>;
 }): Promise<void> {
-    const { action, hash, executor, gitOps, repoRoot, currentBranches, refreshAll } = params;
+    const { action, hash, executor, gitOps, repoRoot, refreshAll } = params;
     const validatedHash = hash.trim();
     if (!isValidGitHash(validatedHash)) {
         console.error("Blocked commit action due to invalid hash:", { action, hash });
@@ -55,6 +54,12 @@ export async function handleCommitContextAction(params: {
         await runWithNotificationProgress("Restoring original commits...", () => undoRewrite(executor, receipt));
         await refreshAll();
         void vscode.window.showInformationMessage("Restored the original commits.");
+    }
+
+    async function requireSameCheckout(head: string) {
+        if (await readCheckoutHead(executor) !== head) {
+            throw new Error("The checked-out branch or commit changed while confirming. Run the action again.");
+        }
     }
 
     switch (action) {
@@ -103,6 +108,7 @@ export async function handleCommitContextAction(params: {
             return;
         }
         case "cherryPick": {
+            const head = await readCheckoutHead(executor);
             const confirm = await vscode.window.showWarningMessage(
                 `Cherry-pick commit ${short}?`,
                 { modal: true },
@@ -117,6 +123,7 @@ export async function handleCommitContextAction(params: {
                     ? ["cherry-pick", validatedHash]
                     : ["cherry-pick", "-m", String(mainlineParent.parentNumber), validatedHash];
             try {
+                await requireSameCheckout(head);
                 await executor.run(args);
                 vscode.window.showInformationMessage(`Cherry-picked ${short}.`);
             } catch (err) {
@@ -127,6 +134,7 @@ export async function handleCommitContextAction(params: {
             return;
         }
         case "checkoutRevision": {
+            const head = await readCheckoutHead(executor);
             const confirm = await vscode.window.showWarningMessage(
                 `Checkout commit ${short}? This creates a detached HEAD state.`,
                 { modal: true },
@@ -134,6 +142,7 @@ export async function handleCommitContextAction(params: {
             );
             if (confirm !== "Checkout") return;
             try {
+                await requireSameCheckout(head);
                 await executor.run(["checkout", validatedHash]);
                 vscode.window.showInformationMessage(`Checked out revision ${short}.`);
             } catch (err) {
@@ -144,6 +153,7 @@ export async function handleCommitContextAction(params: {
             return;
         }
         case "resetCurrentToHere": {
+            const head = await readCheckoutHead(executor);
             const mode = await vscode.window.showQuickPick([
                 { label: "Keep working files (Mixed)", description: "Move the branch here and leave changes unstaged.", flag: "--mixed" },
                 { label: "Discard working changes (Hard)", description: "Restore tracked files and the index to this commit.", flag: "--hard" },
@@ -157,6 +167,7 @@ export async function handleCommitContextAction(params: {
                 if (confirm !== "Discard Changes and Reset") return;
             }
             try {
+                await requireSameCheckout(head);
                 await executor.run(["reset", mode.flag, validatedHash]);
                 const result = mode.flag === "--mixed" ? "Working files were kept." : "Tracked files were restored.";
                 vscode.window.showInformationMessage(`Reset current branch to ${short}. ${result}`);
@@ -168,6 +179,7 @@ export async function handleCommitContextAction(params: {
             return;
         }
         case "revertCommit": {
+            const head = await readCheckoutHead(executor);
             const confirm = await vscode.window.showWarningMessage(
                 `Revert commit ${short}?`,
                 { modal: true },
@@ -187,6 +199,7 @@ export async function handleCommitContextAction(params: {
                           validatedHash,
                       ];
             try {
+                await requireSameCheckout(head);
                 await executor.run(args);
                 vscode.window.showInformationMessage(`Reverted ${short}.`);
             } catch (err) {
@@ -204,7 +217,7 @@ export async function handleCommitContextAction(params: {
                 return;
             }
 
-            const checkedOutBranchName = await getCheckedOutBranchName(executor, currentBranches);
+            const checkedOutBranchName = await getCheckedOutBranchName(executor);
             if (!checkedOutBranchName) {
                 vscode.window.showErrorMessage(
                     "Push All up to Here is only available when a local branch is checked out.",
@@ -212,8 +225,9 @@ export async function handleCommitContextAction(params: {
                 return;
             }
 
+            const sourceRef = `refs/heads/${checkedOutBranchName}`;
             try {
-                await executor.run(["merge-base", "--is-ancestor", validatedHash, "HEAD"]);
+                await executor.run(["merge-base", "--is-ancestor", validatedHash, sourceRef]);
             } catch {
                 vscode.window.showErrorMessage(
                     `Commit ${short} is not in the current branch history.`,
@@ -221,22 +235,27 @@ export async function handleCommitContextAction(params: {
                 return;
             }
 
-            const { upstream, pushRemote } = await readBranchTracking(executor, checkedOutBranchName);
-            const remote = upstream?.remote ?? await firstPushRemote(executor, checkedOutBranchName, pushRemote);
-            const destination = upstream?.remoteBranch ?? checkedOutBranchName;
+            const { remote, destination, setUpstream } = await resolveBranchPush(executor, checkedOutBranchName);
             const target = `${remote}/${destination}`;
-            const label = upstream ? "Push" : "Set Upstream and Push";
-            const question = upstream
+            const label = setUpstream ? "Set Upstream and Push" : "Push";
+            const question = !setUpstream
                 ? `Push all commits up to ${short} to ${target}?`
                 : `Set upstream for '${checkedOutBranchName}' to '${target}' and push commits up to ${short}?`;
             const confirm = await vscode.window.showWarningMessage(question, { modal: true }, label);
             if (confirm !== label) return;
 
-            const pushOutput = await runWithNotificationProgress(`Pushing commits up to ${short}...`, () =>
-                executor.runWithStderr(["push", remote, `${validatedHash}:refs/heads/${destination}`]),
-            );
+            const pushOutput = await runWithNotificationProgress(`Pushing commits up to ${short}...`, async () => {
+                // The selected commit must still belong to the same source branch
+                // after a potentially long confirmation, even if HEAD moved.
+                try {
+                    await executor.run(["merge-base", "--is-ancestor", validatedHash, sourceRef]);
+                } catch {
+                    throw new Error(`Commit ${short} is no longer in '${checkedOutBranchName}'. Run Push again.`);
+                }
+                return executor.runWithStderr(["push", "--", remote, `${validatedHash}:refs/heads/${destination}`]);
+            });
             // Git cannot infer a local tracking branch when the pushed source is a SHA.
-            if (!upstream) {
+            if (setUpstream) {
                 try {
                     await executor.run(["branch", "--set-upstream-to", target, checkedOutBranchName]);
                 } catch (error) {

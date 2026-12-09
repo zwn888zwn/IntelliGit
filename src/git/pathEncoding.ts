@@ -1,3 +1,5 @@
+import * as path from "node:path";
+
 export function decodeGitQuotedPath(value: string): string {
     if (!value) return value;
 
@@ -79,4 +81,23 @@ export function decodeGitQuotedPath(value: string): string {
 
     flushBytes();
     return decoded;
+}
+
+/** Validate a repository-relative path after its Git output has been parsed. */
+export function assertGitRelativePath(filePath: string): string {
+    if (!filePath || path.isAbsolute(filePath)) {
+        throw new Error(`Rejected non-relative path: ${filePath}`);
+    }
+    if (filePath.includes("\0") || filePath.includes("\r") || filePath.includes("\n")) {
+        throw new Error(`Rejected path containing control characters: ${filePath}`);
+    }
+    const normalized = path.normalize(filePath);
+    if (normalized === ".") {
+        throw new Error(`Rejected repo root path: ${filePath}`);
+    }
+    const segments = normalized.split(path.sep);
+    if (segments.some((segment) => segment === "..")) {
+        throw new Error(`Rejected path escaping repo root: ${filePath}`);
+    }
+    return normalized.split(path.sep).join("/");
 }
