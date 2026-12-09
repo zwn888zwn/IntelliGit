@@ -1216,15 +1216,14 @@ describe("GitOps", () => {
             expect(stashes[1].message).toBe("On main: Feature work");
         });
 
-        it("returns empty array on error", async () => {
+        it("distinguishes an unreadable stash list from an empty one", async () => {
             const executor = {
                 run: vi.fn(async () => {
                     throw new Error("no stashes");
                 }),
             } as unknown as GitExecutor;
             const ops = new GitOps(executor);
-            const stashes = await ops.listShelved();
-            expect(stashes).toEqual([]);
+            await expect(ops.listShelved()).rejects.toThrow("no stashes");
         });
     });
 

@@ -1055,24 +1055,20 @@ export class GitOps {
     }
 
     async listShelved(): Promise<StashEntry[]> {
-        try {
-            const result = await this.executor.run(["stash", "list", "--format=%H\t%gd\t%gs\t%aI"]);
-            const entries: StashEntry[] = [];
-            for (const line of result.trim().split("\n")) {
-                if (!line.trim()) continue;
-                const [hash, ref, message, date] = line.split("\t");
-                const indexMatch = ref.match(/\{(\d+)\}/);
-                entries.push({
-                    index: indexMatch ? parseInt(indexMatch[1]) : entries.length,
-                    message: message || "",
-                    date: date || "",
-                    hash: hash || "",
-                });
-            }
-            return entries;
-        } catch {
-            return [];
+        const result = await this.executor.run(["stash", "list", "--format=%H\t%gd\t%gs\t%aI"]);
+        const entries: StashEntry[] = [];
+        for (const line of result.trim().split("\n")) {
+            if (!line.trim()) continue;
+            const [hash, ref, message, date] = line.split("\t");
+            const indexMatch = ref.match(/\{(\d+)\}/);
+            entries.push({
+                index: indexMatch ? parseInt(indexMatch[1]) : entries.length,
+                message: message || "",
+                date: date || "",
+                hash: hash || "",
+            });
         }
+        return entries;
     }
 
     async shelveDelete(hash: string): Promise<string> {

@@ -191,6 +191,15 @@ export class RefreshService implements vscode.Disposable {
                         watcher.onDidDelete(handler),
                         watcher,
                     );
+                    // Dropping a non-top stash rewrites its shared reflog without moving refs/stash.
+                    const stashLog = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(
+                        vscode.Uri.file(commonGitDir), "logs/refs/stash",
+                    ));
+                    const refreshStash = () => this.debouncedLightRefresh();
+                    this.gitWatcherDisposables.push(
+                        stashLog.onDidCreate(refreshStash), stashLog.onDidChange(refreshStash),
+                        stashLog.onDidDelete(refreshStash), stashLog,
+                    );
                     watchedWorktreeRoots.add(commonGitDir);
                 } catch {
                     /* common git dir may not be watchable */

@@ -51,6 +51,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
     private selectedShelfIndex: number | null = null;
     private shelfFiles: WorkingFile[] = [];
     private shelfSelectionRequest = 0;
+    private refreshRequest = 0;
     private folderIconsByName: ThemeFolderIconMap = {};
     private lastFileCount = 0;
     private committing = false;
@@ -131,6 +132,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
 
     setRepositoryContext(repository: RepositoryContextInfo | null): void {
         if (this.repository?.root !== repository?.root) {
+            this.refreshRequest++;
             this.shelfSelectionRequest++;
             this.stashes = [];
             this.selectedShelfIndex = null;
@@ -161,6 +163,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
     }
 
     private async refreshData(): Promise<void> {
+        const request = ++this.refreshRequest;
         const root = this.repository?.root;
         if (!root) {
             this.setRepositoryContext(null);
@@ -182,15 +185,19 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 return { root: entry.root, files, operation, canAmend };
             }));
             const files = statuses.flatMap(status => status.files);
-            if (this.repository?.root !== root) return;
+            if (request !== this.refreshRequest || this.repository?.root !== root) return;
             const gitOps = this.getRepositoryEntry(root).gitOps;
-            const stashes = await gitOps.listShelved();
+            let stashError: string | undefined;
+            const stashes = await gitOps.listShelved().catch(error => {
+                stashError = "Could not refresh stashes: " + getErrorMessage(error);
+                return this.stashes;
+            });
             const { folderIcons, iconFonts } = this.iconTheme.getThemeData();
 
             const previous = this.stashes.find(entry => entry.index === this.selectedShelfIndex);
             const selectedStash = stashes.find(entry => entry.hash === previous?.hash) ?? stashes[0];
             const selectedShelfIndex = selectedStash?.index ?? null;
-            const shelfFiles =
+            const shelfFiles = stashError ? this.shelfFiles :
                 selectedShelfIndex !== null
                     ? await this.iconTheme.decorateWorkingFiles(
                           await gitOps.getShelvedFiles(selectedShelfIndex, selectedStash.hash),
@@ -202,7 +209,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 ...shelfFiles,
             ]);
 
-            if (this.repository?.root !== root) return;
+            if (request !== this.refreshRequest || this.repository?.root !== root) return;
             this.folderIconsByName = folderIconsByName;
             this.files = files;
             if (this.activeFile && !this.hasWorkingFile(this.activeFile)) {
@@ -231,16 +238,15 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 iconFonts,
                 suggestedCommitMessage,
             });
+            if (stashError) this.postToWebview({ type: "error", message: stashError });
             this.postActiveFile();
         } finally {
-            this.postToWebview({ type: "refreshing", active: false });
-            void Promise.resolve(
-                vscode.commands.executeCommand(
-                    "setContext",
-                    "intelligit.commitPanel.refreshing",
-                    false,
-                ),
-            ).catch(() => {});
+            if (request === this.refreshRequest) {
+                this.postToWebview({ type: "refreshing", active: false });
+                void Promise.resolve(vscode.commands.executeCommand(
+                    "setContext", "intelligit.commitPanel.refreshing", false,
+                )).catch(() => {});
+            }
         }
     }
 
@@ -858,6 +864,9 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                     });
                 }
                 vscode.window.showInformationMessage("Changes shelved.");
+                const savedRoots = new Set(targets.map(target => target.repoRoot));
+                const savedRoot = targets.length ? (savedRoots.size === 1 ? targets[0].repoRoot : undefined) : repoRoot;
+                if (savedRoot && savedRoot !== this.repository?.root) await this.switchRepository(savedRoot);
                 await this.refreshData();
                 break;
             }

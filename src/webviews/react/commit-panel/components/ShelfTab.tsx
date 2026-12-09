@@ -15,6 +15,8 @@ import { getLeafName, isTestFilePath, resolveFolderIcon } from "../../shared/uti
 import { OpenChangesButton } from "../../shared/components/OpenChangesButton";
 
 interface Props {
+    error?: string | null;
+    refreshing?: boolean;
     stashes: StashEntry[];
     shelfFiles: WorkingFile[];
     selectedIndex: number | null;
@@ -30,6 +32,7 @@ interface Props {
 type ShelfActionKind = "apply" | "pop" | "delete";
 
 export function ShelfTab({
+    error, refreshing,
     stashes,
     shelfFiles,
     selectedIndex,
@@ -141,6 +144,7 @@ export function ShelfTab({
 
     return (
         <Flex direction="column" flex={1} overflow="hidden">
+            {error && <Box role="alert" px="9px" color="var(--vscode-errorForeground)">{error}</Box>}
             <Box flex="1 1 auto" overflowY="auto" pt="1px">
                 {stashes.length === 0 ? (
                     <Box
@@ -149,7 +153,7 @@ export function ShelfTab({
                         p="12px"
                         textAlign="center"
                     >
-                        No shelved changes
+                        {refreshing ? "Loading stashes..." : error ? null : "No shelved changes"}
                     </Box>
                 ) : (
                     stashes.map((stash) => {

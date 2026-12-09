@@ -38,6 +38,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
     private readonly overlayReady: Promise<ComparisonOverlay | undefined>;
     private diffRequest = 0;
     private refreshRequest = 0;
+    private refreshing = true;
     private comparisonRef: string;
     private comparisonTarget: ProjectComparisonTarget;
     private displayRef: string;
@@ -127,12 +128,16 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
         panel.onDidDispose(() => { if (this.panel === panel) this.dispose(); });
         this.panel.webview.html = this.getHtml();
         previous?.dispose();
+        // A modal can replace the webview while the old theme and Git data are loading.
+        if (previous && this.refreshing) void this.refresh().catch(error => this.reportError(error));
         return panel;
     }
 
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.refreshRequest++;
+        this.diffRequest++;
         const panelIndex = ProjectBranchComparisonPanel.panels.indexOf(this);
         if (panelIndex >= 0) ProjectBranchComparisonPanel.panels.splice(panelIndex, 1);
         if (ProjectBranchComparisonPanel.activePanel === this) {
@@ -146,6 +151,8 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
     }
 
     private async refresh(): Promise<void> {
+        if (this.disposed) return;
+        this.refreshing = true;
         this.post({ type: "refreshing", active: true });
         const request = ++this.refreshRequest;
         ++this.diffRequest;
@@ -203,7 +210,10 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
                 targetLabel: this.comparisonTarget.label, repository: this.repository.info, files: [] });
             throw error;
         } finally {
-            if (request === this.refreshRequest) this.post({ type: "refreshing", active: false });
+            if (request === this.refreshRequest) {
+                this.refreshing = false;
+                this.post({ type: "refreshing", active: false });
+            }
         }
     }
 
@@ -214,13 +224,14 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
                     type: "update",
                     branchName: this.displayRef,
                     targetLabel: this.comparisonTarget.label,
-                scopeLabel: this.target.fromMergeBase
-                    ? this.target.kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改"
-                    : undefined,
+                    scopeLabel: this.target.fromMergeBase
+                        ? this.target.kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改"
+                        : undefined,
                     repository: this.repository.info,
                     files: this.files,
                     iconFonts: this.iconTheme.getIconFonts(),
                     viewState: this.viewState ?? null,
+                    refreshing: this.refreshing,
                 });
                 if (this.lastError) {
                     this.post({ type: "error", message: this.lastError });
@@ -397,6 +408,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
     }
 
     private reportError(error: unknown): void {
+        if (this.disposed) return;
         const message = getErrorMessage(error);
         this.lastError = message;
         void vscode.window.showErrorMessage(message);
@@ -412,7 +424,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
     }
 
     private post(message: ProjectComparisonInbound): void {
-        void this.panel.webview.postMessage(message);
+        if (!this.disposed) void this.panel.webview.postMessage(message);
     }
 
     private getHtml(): string {

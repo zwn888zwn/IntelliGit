@@ -27,6 +27,7 @@ export type ProjectComparisonInbound =
           branchName: string;
           targetLabel: string;
           scopeLabel?: string;
+          refreshing?: boolean;
           repository: RepositoryContextInfo;
           files: ProjectComparisonFile[];
           folderIcon?: ThemeTreeIcon;

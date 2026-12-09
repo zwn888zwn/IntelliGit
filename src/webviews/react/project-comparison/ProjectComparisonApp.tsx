@@ -28,7 +28,7 @@ const initialState: ProjectComparisonState = {
     repository: null,
     files: [],
     iconFonts: [],
-    isRefreshing: false,
+    isRefreshing: true,
     error: null,
 };
 
@@ -85,6 +85,7 @@ function App(): React.ReactElement {
                     scopeLabel: message.scopeLabel,
                     repository: message.repository,
                     files: message.files,
+                    isRefreshing: message.refreshing ?? false,
                     folderIcon: message.folderIcon,
                     folderExpandedIcon: message.folderExpandedIcon,
                     folderIconsByName: message.folderIconsByName,
@@ -181,7 +182,7 @@ function App(): React.ReactElement {
                     </Box>
                 )}
                 <Box fontSize="11px" color="var(--vscode-descriptionForeground)" flexShrink={0}>
-                    {filteredFiles.length} / {state.files.length}
+                    {state.files.length || (!state.isRefreshing && !state.error) ? `${filteredFiles.length} / ${state.files.length}` : null}
                 </Box>
             </Flex>
             {state.error && (
@@ -196,7 +197,7 @@ function App(): React.ReactElement {
                 </Box>
             )}
             <Box ref={treeContainer} onScroll={saveViewState} flex={1} overflow="auto" role="tree" aria-label="Project comparison files">
-                {filteredFiles.length === 0 ? (
+                {state.error && !state.files.length ? null : filteredFiles.length === 0 ? (
                     <Box
                         color="var(--vscode-descriptionForeground)"
                         fontSize="12px"

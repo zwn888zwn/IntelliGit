@@ -170,6 +170,7 @@ function App(): React.ReactElement {
                 />
                 <TabBar
                     stashCount={state.stashes.length}
+                    onShowStash={() => vscode.postMessage({ type: "refresh" })}
                     commitContent={
                         <CommitTab
                             files={commitFiles}
@@ -204,7 +205,15 @@ function App(): React.ReactElement {
                         />
                     }
                     shelfContent={
+                        <>
+                        {repositories.length > 1 && <select aria-label="Stash repository" value={state.repository?.root ?? ""}
+                            style={{ background: "var(--vscode-dropdown-background)", color: "var(--vscode-dropdown-foreground)", margin: "4px 8px" }}
+                            onChange={event => vscode.postMessage({ type: "setCurrentRepository", repoRoot: event.target.value })}>
+                            {repositories.map(repo => <option key={repo.root} value={repo.root}>{repo.name}</option>)}
+                        </select>}
                         <ShelfTab
+                            error={state.error}
+                            refreshing={state.isRefreshing}
                             stashes={state.stashes}
                             shelfFiles={state.shelfFiles}
                             selectedIndex={state.selectedShelfIndex}
@@ -216,6 +225,7 @@ function App(): React.ReactElement {
                             onCreateStash={handleOpenStashDialog}
                             repoRoot={state.repository?.root}
                         />
+                        </>
                     }
                 />
             </Box>

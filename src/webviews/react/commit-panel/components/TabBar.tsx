@@ -6,6 +6,7 @@ import { Tabs, TabList, Tab, TabPanels, TabPanel } from "@chakra-ui/react";
 
 interface Props {
     stashCount: number;
+    onShowStash?: () => void;
     commitContent: React.ReactNode;
     shelfContent: React.ReactNode;
 }
@@ -27,7 +28,7 @@ const sharedTabStyles = {
 } as const;
 
 export function TabBar({
-    stashCount,
+    stashCount, onShowStash,
     commitContent,
     shelfContent,
 }: Props): React.ReactElement {
@@ -41,7 +42,7 @@ export function TabBar({
     ];
 
     return (
-        <Tabs variant="unstyled" display="flex" flexDirection="column" h="100%">
+        <Tabs onChange={index => { if (index === 1) onShowStash?.(); }} variant="unstyled" display="flex" flexDirection="column" h="100%">
             <TabList
                 borderBottom="1px solid var(--vscode-panel-border, #444)"
                 flexShrink={0}

@@ -3494,6 +3494,26 @@ describe("extension integration", () => {
             expect.objectContaining({ ref: head }));
     });
 
+    it("replays comparison loading state and ignores a refresh finishing after the panel closes", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: mockDisposables } as MockExtensionContext);
+        let finish!: () => void;
+        gitOpsState.getBranchComparisonFiles.mockImplementationOnce(() => new Promise(resolve => {
+            finish = () => resolve([]);
+        }));
+        showQuickPick.mockImplementation(async items => items.find(item => item.refName === "feature-local" || item.fromMergeBase === false));
+        await registeredCommands.get("intelligit.compareProjectWithBranch")?.({ scheme: "file", fsPath: "/repo-a", path: "/repo-a" });
+        await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+        const panel = latestWebviewPanel!;
+        await panel.emitMessage({ type: "ready" });
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "update", refreshing: true }));
+        panel.dispose();
+        panel.webview.postMessage.mockClear();
+        finish();
+        await waitForAsync();
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+    });
+
     it("replays an initial project comparison refresh error when the webview becomes ready", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
@@ -4198,6 +4218,16 @@ describe("extension integration", () => {
         try {
             await activate(context);
 
+            const stashLog = fileSystemWatchers.find(item =>
+                item.pattern.baseUri?.fsPath === "/common/.git" && item.pattern.pattern === "logs/refs/stash");
+            expect(stashLog).toBeDefined();
+            for (const event of [stashLog!.create, stashLog!.change, stashLog!.delete]) {
+                latestCommitPanelProvider!.refresh.mockClear();
+                await event.fireAsync({ fsPath: "/common/.git/logs/refs/stash" });
+                vi.advanceTimersByTime(350);
+                await waitForAsync();
+                expect(latestCommitPanelProvider!.refresh).toHaveBeenCalled();
+            }
             const refsWatcherIndex = fsWatchPaths.indexOf("/common/.git/refs");
             expect(refsWatcherIndex).toBeGreaterThanOrEqual(0);
 

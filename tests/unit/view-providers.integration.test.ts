@@ -2422,6 +2422,14 @@ describe("view providers integration", () => {
             type: "update", selectedShelfIndex: 0,
         }));
 
+        gitOps.listShelved.mockRejectedValueOnce(new Error("temporary read error"));
+        postMessageSpy.mockClear();
+        await provider.refresh();
+        expect(postMessageSpy).toHaveBeenCalledWith(expect.objectContaining({
+            type: "update", stashes: expect.arrayContaining([expect.objectContaining({ hash: "first" })]),
+        }));
+        expect(postMessageSpy).toHaveBeenCalledWith({ type: "error", message: "Could not refresh stashes: temporary read error" });
+
         const selection = { hash: "second", repoRoot: "/repo" };
         gitOps.getShelvedFiles.mockRejectedValueOnce(new Error("Preview failed"));
         await webview.send({ type: "shelfSelect", ...selection });

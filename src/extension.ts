@@ -357,7 +357,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             .map((branch) => ({
                 label: branch.isCurrent ? `${branch.name} (current)` : branch.name,
                 description: branch.isRemote ? "remote branch" : "local branch",
-                detail: branch.hash,
+                detail: currentBranch && currentBranch.hash === branch.hash
+                    ? `${branch.hash} · 与 HEAD 是同一提交${targetKind === "working-tree" ? "，只比较未提交的文件" : "，已提交差异为 0"}`
+                    : branch.hash,
                 refName: branch.name,
             }));
         const targetName =
