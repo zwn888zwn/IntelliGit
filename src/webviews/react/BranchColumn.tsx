@@ -31,7 +31,7 @@ import {
     type BranchPopupAction,
     type CreateWorktreePayload,
     type OpenWorktreeDialogPayload,
-    type WorktreePathPayload,
+    type WorktreeGroups, type WorktreePathPayload,
 } from "./commitGraphTypes";
 import { ContextMenu } from "./shared/components/ContextMenu";
 import { getBranchMenuItems } from "./branch-column/menu";
@@ -88,7 +88,7 @@ interface Props {
     selectedBranch: string | null;
     openPopupRequest?: { seq: number } | null;
     worktreeDialog?: OpenWorktreeDialogPayload | null;
-    worktreesDialogScope?: { repoRoot?: string } | null;
+    worktreesDialogScope?: { repoRoot?: string; groups?: WorktreeGroups } | null;
     worktreeLocationSelection?: { seq: number; location: string } | null;
     worktreeCreateError?: { success: false; message: string } | null;
     worktreeDeleteResult?: { seq: number; success: true; path: string } | { seq: number; success: false; message: string } | null;
@@ -948,13 +948,14 @@ export function BranchColumn({
             {worktreesDialogScope && (
                 <WorktreesDialog
                     repository={worktreesDialogRepository}
+                    groups={worktreesDialogScope.groups}
                     items={worktreesDialogItems}
                     repositories={worktreesDialogRepositories}
                     allRepositories={!worktreesDialogScope.repoRoot}
                     repositoryCount={repositories.length}
                     deleteResult={worktreeDeleteResult}
                     onCreate={(repoRoot) => onBranchPopupAction("newWorktree", repoRoot, undefined, !repoRoot)}
-                    onOpen={(repoRoot, path, codexAction, resumeTarget) => onOpenWorktree({ repoRoot, path, codexAction, resumeTarget })}
+                    onOpen={(repoRoot, path, codexAction, resumeTarget, groupId) => onOpenWorktree({ repoRoot, path, codexAction, resumeTarget, groupId })}
                     onDelete={(repoRoot, path) => onDeleteWorktree({ repoRoot, path })}
                     onClose={onCloseWorktreesDialog}
                 />

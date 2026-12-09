@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LuCircleCheck, LuMessageSquare } from "react-icons/lu";
-import type { CodexResumeTarget, CommitGraphInbound, CommitGraphOutbound, WorktreeChatSummary } from "../../commitGraphTypes";
+import type { CodexResumeTarget, CommitGraphInbound, CommitGraphOutbound, WorktreeGroups, WorktreePathPayload, WorktreeChatSummary } from "../../commitGraphTypes";
 import { getVsCodeApi } from "../../shared/vscodeApi";
 import type { GitWorktree, RepositoryContextInfo } from "../../../../types";
 import { SYSTEM_FONT_STACK } from "../../../../utils/constants";
@@ -31,12 +31,13 @@ export interface WorktreeDialogRepository {
 interface Props {
     repository: RepositoryContextInfo | null;
     items: WorktreeDialogItem[];
+    groups?: WorktreeGroups;
     repositories?: WorktreeDialogRepository[];
     allRepositories?: boolean;
     repositoryCount?: number;
     deleteResult?: WorktreeDeleteResult | null;
     onCreate?: (repoRoot?: string) => void;
-    onOpen: (repoRoot: string, path: string, codexAction?: "openInCodex" | "resumeCodex", resumeTarget?: CodexResumeTarget) => void;
+    onOpen: (repoRoot: string, path: string, codexAction?: WorktreePathPayload["codexAction"], resumeTarget?: CodexResumeTarget, groupId?: string) => void;
     onDelete: (repoRoot: string, path: string) => void;
     onClose: () => void;
 }
@@ -58,7 +59,7 @@ const MENU_ITEMS: MenuItem[] = [
 
 export function WorktreesDialog({
     repository,
-    items,
+    items, groups = {},
     repositories = [],
     allRepositories = false,
     repositoryCount = 0,
@@ -200,8 +201,23 @@ export function WorktreesDialog({
             : "All repositories"
         : repository?.name ?? "Repository";
 
+    const rowGroups = rowMenu ? groups[rowMenu.item.worktree.path] ?? [] : [];
+    const menuItems = MENU_ITEMS.flatMap(item => {
+        if (!rowMenu || item.action !== "openInCodex" || !rowGroups.length) return [item];
+        return [
+            { ...item, label: "Open this Worktree in Codex · " + rowMenu.item.repositoryName },
+            ...rowGroups.map(group => ({
+                action: "group:" + group.id,
+                label: "Open group in Codex (" + group.names.length + ") · " + group.names.join(" + "),
+            })),
+        ];
+    });
     const handleMenuAction = (action: string): void => {
         if (!rowMenu) return;
+        if (action.startsWith("group:")) {
+            onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path, "openGroupInCodex", undefined, action.slice(6));
+            return;
+        }
         if (action === "openInCodex" || action === "resumeCodex") {
             onOpen(rowMenu.item.repoRoot, rowMenu.item.worktree.path, action);
             return;
@@ -414,7 +430,7 @@ export function WorktreesDialog({
                         x={rowMenu.x}
                         y={rowMenu.y}
                         minWidth={190}
-                        items={MENU_ITEMS.map((item) =>
+                        items={menuItems.map((item) =>
                             item.action === "delete" &&
                             isCurrentWorktree(
                                 rowMenu.item.repositoryRoot,

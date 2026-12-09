@@ -77,15 +77,17 @@ import {
     findWorktreeForBranch,
     getDefaultWorktreeLocation,
     getDefaultWorktreeProjectName,
+    sanitizeWorktreeNamePart,
     getWorktreeWorkspacePath,
     isCurrentWorktreePath,
     parseWorktreeListPorcelain,
     resolveAndValidateWorktreeTarget,
     resolveRemoteBranchTarget,
 } from "./services/worktreeService";
-import type { CreateWorktreePayload, WorktreePathPayload } from "./webviews/react/commitGraphTypes";
+import type { BatchWorktreeRequest, BatchWorktreeResult, CreateWorktreePayload, WorktreePathPayload } from "./webviews/react/commitGraphTypes";
 
-import { registerCodexWorktree, worktreeChatSummaries } from "./services/codexWorktree";
+import { worktreeGroupsFor, worktreeMarker } from "./services/worktreeGroups";
+import { openWorktreeGroupInCodex, registerCodexWorktree, worktreeChatSummaries } from "./services/codexWorktree";
 import { registerSsh } from "./views/SshView";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -809,13 +811,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 await openAllWorktreesDialog();
                 return;
             }
-            if (action === "newWorktree" && allRepositories && !root) {
-                const picked = await vscode.window.showQuickPick(
-                    repositoryService.listRepositories().map(repo => ({ label: repo.info.name, description: repo.root, root: repo.root })),
-                    { placeHolder: "Select a repository for the new worktree" },
-                );
-                if (!picked) return;
-                root = picked.root;
+            if (action === "newWorktree" && allRepositories && !root && repositoryService.listRepositories().length > 1) {
+                try {
+                    await openBatchWorktreeDialog();
+                } catch (error) {
+                    vscode.window.showErrorMessage(getErrorMessage(error));
+                }
+                return;
             }
             const targetRepository = root
                 ? repositoryService.listRepositories().find(entry => entry.root === root) ?? null
@@ -946,6 +948,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             },
         }));
     }
+    let batchSequence = 0;
+    let batch: { id: number; created: Map<string, string>; branch?: string; workspace?: string; busy: boolean } | undefined;
+    context.subscriptions.push(commitGraph.onBatchWorktrees(handleBatchWorktrees));
     context.subscriptions.push(commitGraph.onCreateWorktree(handleCreateWorktreeRequest));
     context.subscriptions.push(commitGraph.onOpenWorktree(handleOpenWorktreeRequest));
     context.subscriptions.push(commitGraph.onDeleteWorktree(handleDeleteWorktreeRequest));
@@ -1074,22 +1079,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     async function openWorktreesDialog(repository: RepositoryEntry): Promise<void> {
         try {
-            await refreshRepositoryWorktrees(repository);
-            commitGraph.openWorktreesDialog(repository.root);
+            const trees = await refreshRepositoryWorktrees(repository);
+            const groups = await getWorktreeGroups(trees.map(tree => tree.path));
+            commitGraph.openWorktreesDialog(repository.root, groups);
         } catch (error) {
             const message = getErrorMessage(error);
             vscode.window.showErrorMessage(`Failed to load worktrees: ${message}`);
         }
     }
 
+    async function getWorktreeGroups(paths: string[]) {
+        if (!context.globalStorageUri || !vscode.workspace.isTrusted || vscode.env.remoteName) return {};
+        return worktreeGroupsFor(context.globalStorageUri.fsPath, paths);
+    }
+
     async function openAllWorktreesDialog(): Promise<void> {
         try {
-            await Promise.all(
-                repositoryService
-                    .listRepositories()
-                    .map((repository) => refreshRepositoryWorktrees(repository)),
-            );
-            commitGraph.openWorktreesDialog();
+            const lists = await Promise.all(repositoryService.listRepositories().map(refreshRepositoryWorktrees));
+            commitGraph.openWorktreesDialog(undefined, await getWorktreeGroups(lists.flat().map(tree => tree.path)));
         } catch (error) {
             const message = getErrorMessage(error);
             vscode.window.showErrorMessage(`Failed to load worktrees: ${message}`);
@@ -1126,6 +1133,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const worktrees = await refreshRepositoryWorktrees(repository);
             const worktree = findWorktreeByPath(worktrees, payload.path);
             if (!worktree) throw new Error(`Worktree was not found: ${payload.path}`);
+            if (payload.codexAction === "openGroupInCodex") {
+                const groups = await getWorktreeGroups([worktree.path]);
+                const group = groups[worktree.path]?.find(candidate => candidate.id === payload.groupId);
+                if (!group) throw new Error("This worktree group changed or a member was removed. Reopen Worktrees to refresh.");
+                await openWorktreeGroupInCodex(context.globalStorageUri.fsPath, group.roots);
+                return;
+            }
             if (payload.codexAction === "openInCodex" || payload.codexAction === "resumeCodex") {
                 await vscode.commands.executeCommand("intelligit." + payload.codexAction, vscode.Uri.file(worktree.path), payload.resumeTarget);
                 return;
@@ -1284,7 +1298,98 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
     }
 
-    async function createWorktree(payload: CreateWorktreePayload) {
+    async function openBatchWorktreeDialog(): Promise<void> {
+        if (batch?.busy) return;
+        const id = ++batchSequence;
+        const repos = await Promise.all(repositoryService.listRepositories().map(async repo => ({
+            root: repo.root,
+            name: repo.info.name,
+            targetPrefix: path.join(getDefaultWorktreeLocation(repo.root), path.basename(repo.root) + "-"),
+            branches: await repo.gitOps.getBranches(),
+        })));
+        if (id !== batchSequence || batch?.busy) return;
+        batch = { id, created: new Map(), busy: false };
+        commitGraph.openBatchWorktrees(id, repos);
+    }
+
+    async function handleBatchWorktrees(request: BatchWorktreeRequest): Promise<void> {
+        const session = batch;
+        if (!session || request.id !== session.id || session.busy) return;
+        session.busy = true;
+        const result: BatchWorktreeResult = { id: session.id, created: {}, errors: {} };
+        try {
+            if (!vscode.workspace.isTrusted) throw new Error("Workspace trust is required to create worktrees.");
+            const name = request.branch.trim();
+            if (!isValidBranchName(name) || (session.branch && session.branch !== name)) {
+                throw new Error("Choose a valid new branch for the batch.");
+            }
+            const plans: Awaited<ReturnType<typeof prepareWorktree>>[] = [];
+            const gitDirs = new Set<string>();
+            const paths = new Set<string>();
+            // Check the entire selection before the first fetch or worktree add.
+            for (const { root, base } of request.targets) {
+                if (session.created.has(root)) continue;
+                try {
+                    const plan = await prepareWorktree({
+                        repoRoot: root, branchName: base, createBranch: true, newBranchName: name,
+                        location: getDefaultWorktreeLocation(root), projectName: getDefaultWorktreeProjectName(root, name),
+                    });
+                    const common = (await plan.repository.executor.run(["rev-parse", "--git-common-dir"])).trim();
+                    const gitDir = await fs.realpath(path.resolve(root, common));
+                    const dest = path.join(await fs.realpath(path.dirname(plan.targetPath)), path.basename(plan.targetPath));
+                    const key = process.platform === "win32" ? dest.toLowerCase() : dest;
+                    if (gitDirs.has(gitDir)) throw new Error("Another selected checkout uses the same Git repository.");
+                    if (paths.has(key)) throw new Error(`Duplicate target directory: ${dest}`);
+                    gitDirs.add(gitDir);
+                    paths.add(key);
+                    plans.push(plan);
+                } catch (error) {
+                    result.errors[root] = getErrorMessage(error);
+                }
+            }
+            if (Object.keys(result.errors).length) return;
+
+            for (const plan of plans) {
+                try {
+                    const added = await addPreparedWorktree(plan, false);
+                    session.created.set(plan.repository.root, added.path);
+                    session.branch = name;
+                    session.workspace = undefined;
+                    for (const warning of added.warnings) void vscode.window.showWarningMessage(warning);
+                } catch (error) {
+                    result.errors[plan.repository.root] = getErrorMessage(error);
+                }
+            }
+            if (Object.keys(result.errors).length) return;
+            if (!session.created.size) throw new Error("Select at least one repository.");
+
+            // Give the shared workspace its own lifetime, independent of any member's delete action.
+            if (!session.workspace) {
+                const storage = path.join(context.globalStorageUri.fsPath, "workspaces");
+                await fs.mkdir(storage, { recursive: true });
+                const directory = await fs.mkdtemp(path.join(storage, "batch-"));
+                const file = path.join(directory, "worktrees-" + sanitizeWorktreeNamePart(name) + ".code-workspace");
+                const folders = Array.from(session.created, ([root, target]) => ({ name: path.basename(root), path: target }));
+                await fs.writeFile(file, JSON.stringify({ folders }, null, 2) + "\n", { flag: "wx" });
+                if (folders.length > 1) {
+                    const members = await Promise.all(folders.map(async folder => ({ ...folder, marker: await worktreeMarker(folder.path) })));
+                    await fs.writeFile(path.join(directory, "members.json"), JSON.stringify({ folders: members }), { flag: "wx" });
+                }
+                session.workspace = file;
+            }
+            await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(session.workspace), true);
+            result.opened = true;
+            batch = undefined;
+        } catch (error) {
+            result.message = getErrorMessage(error);
+        } finally {
+            session.busy = false;
+            result.created = Object.fromEntries(session.created);
+            commitGraph.setBatchWorktreeResult(result);
+        }
+    }
+
+    async function prepareWorktree(payload: CreateWorktreePayload) {
         const repository = repositoryService
             .listRepositories()
             .find((entry) => entry.root === payload.repoRoot);
@@ -1301,6 +1406,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const newBranchName = payload.createBranch ? payload.newBranchName?.trim() ?? "" : undefined;
         if (payload.createBranch && (!newBranchName || !isValidBranchName(newBranchName))) {
             throw new Error(`Invalid branch name '${newBranchName}'.`);
+        }
+
+        if (newBranchName) {
+            await repository.executor.run(["check-ref-format", "--branch", newBranchName]);
+            const conflict = branches.find(b => !b.isRemote && (b.name === newBranchName ||
+                b.name.startsWith(newBranchName + "/") || newBranchName.startsWith(b.name + "/")));
+            if (conflict) throw new Error(`Branch '${newBranchName}' conflicts with local branch '${conflict.name}'.`);
         }
 
         const targetPath = await resolveAndValidateWorktreeTarget(
@@ -1321,9 +1433,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const checkout = newBranchName ? undefined : defaultWorktreeCheckout(branch, branches, worktrees);
         if (checkout?.error) throw new Error(checkout.error);
 
+        if (worktrees.some(tree => sameFsPath(tree.path, targetPath))) throw new Error(`Worktree already registered at ${targetPath}.`);
+        return { repository, branch, newBranchName, targetPath, worktrees, checkout };
+    }
+
+    async function createWorktree(payload: CreateWorktreePayload) {
+        const prepared = await prepareWorktree(payload);
+        return addPreparedWorktree(prepared, true);
+    }
+
+    async function addPreparedWorktree(prepared: Awaited<ReturnType<typeof prepareWorktree>>, openSingle: boolean) {
+        const { repository, branch, newBranchName, targetPath, worktrees, checkout } = prepared;
         const warnings: string[] = [];
         const remoteTarget = resolveRemoteBranchTarget(branch);
-        await runWithNotificationProgress(`Creating worktree ${payload.projectName.trim()}...`, async () => {
+        await runWithNotificationProgress(`Creating worktree ${path.basename(targetPath)}...`, async () => {
             let base = branch.name;
             if (remoteTarget) {
                 const trackingRef = `refs/remotes/${remoteTarget.remote}/${remoteTarget.remoteBranch}`;
@@ -1354,7 +1477,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
 
         let createdWorkspacePath: string | null = null;
-        if (workspaceFilePath) {
+        if (openSingle && workspaceFilePath) {
             try {
                 createdWorkspacePath = await copyWorktreeWorkspaceFile(
                     workspaceFilePath,
@@ -1374,7 +1497,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             warnings.push(`Worktree created, but could not refresh the list: ${getErrorMessage(error)}`);
         }
         try {
-            await openWorktreePath(targetPath, createdWorkspacePath);
+            if (openSingle) await openWorktreePath(targetPath, createdWorkspacePath);
         } catch (error) {
             warnings.push(`Worktree created, but could not open the window: ${getErrorMessage(error)}`);
         }

@@ -28,3 +28,7 @@ export function defaultWorktreeCheckout(branch: Branch, branches: Branch[], work
     }
     return { name, createTrackingBranch: !!remote && !existing, error };
 }
+
+export function sanitizeWorktreeNamePart(value: string): string {
+    return value.trim().replace(/[^A-Za-z0-9._@-]+/g, "-").replace(/-+/g, "-").replace(/^[.-]+|[.-]+$/g, "") || "worktree";
+}

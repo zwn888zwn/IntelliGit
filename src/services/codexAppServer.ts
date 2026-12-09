@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 let checkedBinary = "";
+let supportsGroupRoots = false;
 
 // npm's Windows launcher is a .cmd shim. Launch its native executable directly.
 export function windowsCodexExecutables(dir: string, arch: string): string[] {
@@ -54,12 +55,17 @@ export async function resolveCodexCli(configured?: string): Promise<string> {
 }
 
 // Older servers silently ignore unknown fields. Check the installed binary before starting any chat.
-export async function checkCodexCapabilities(file: string): Promise<void> {
+export async function checkCodexCapabilities(file: string, group = false): Promise<void> {
     const key = file + ":" + (await stat(file)).mtimeMs;
-    if (checkedBinary === key) return;
+    const unsupportedGroup = "This Codex CLI does not support multiple worktree roots. Update Codex to open the whole group.";
+    if (checkedBinary === key) {
+        if (group && !supportsGroupRoots) throw new Error(unsupportedGroup);
+        return;
+    }
     const dir = await mkdtemp(path.join(tmpdir(), "intelligit-codex-"));
     try {
         await exec(file, ["app-server", "generate-json-schema", "--experimental", "--out", dir], { cwd: dir, timeout: 15000, windowsHide: true });
+        let groupRoots = false;
         for (const [schema, fields] of [
             ["ProjectListParams", ["cursor"]],
             ["ThreadSectionMoveParams", ["threadId", "sectionId"]],
@@ -67,14 +73,17 @@ export async function checkCodexCapabilities(file: string): Promise<void> {
             ["ThreadListParams", ["cwd", "archived", "useStateDbOnly"]],
         ] as const) {
             const spec = JSON.parse(await readFile(path.join(dir, "v2", schema + ".json"), "utf8"));
+            if (schema === "ThreadStartParams") groupRoots = !!spec.properties?.runtimeWorkspaceRoots;
             if (!fields.every(field => spec.properties?.[field])) throw new Error(schema);
         }
         checkedBinary = key;
+        supportsGroupRoots = groupRoots;
     } catch {
         throw new Error("This Codex CLI does not expose the project-aware chat protocol. Update Codex or select its bundled CLI in IntelliGit settings.");
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
+    if (group && !supportsGroupRoots) throw new Error(unsupportedGroup);
 }
 
 export interface CodexProject { id: string; name: string; roots: { path: string }[] }

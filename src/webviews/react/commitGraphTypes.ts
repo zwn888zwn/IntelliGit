@@ -80,6 +80,27 @@ export interface CreateWorktreePayload {
     location: string;
 }
 
+export interface BatchWorktreeRepo {
+    root: string;
+    name: string;
+    targetPrefix: string;
+    branches: Branch[];
+}
+
+export interface BatchWorktreeRequest {
+    id: number;
+    branch: string;
+    targets: { root: string; base: string }[];
+}
+
+export interface BatchWorktreeResult {
+    id: number;
+    created: Record<string, string>;
+    errors: Record<string, string>;
+    message?: string;
+    opened?: boolean;
+}
+
 export interface WorktreeChatSummary {
     count: number;
     threadId: string;
@@ -88,9 +109,13 @@ export interface WorktreeChatSummary {
 
 export type CodexResumeTarget = "picker" | { threadId: string };
 
+export interface WorktreeGroupMenu { id: string; names: string[] }
+export type WorktreeGroups = Record<string, WorktreeGroupMenu[]>;
+
 export interface WorktreePathPayload {
+    groupId?: string;
     resumeTarget?: CodexResumeTarget;
-    codexAction?: "openInCodex" | "resumeCodex";
+    codexAction?: "openInCodex" | "openGroupInCodex" | "resumeCodex";
     repoRoot: string;
     path: string;
 }
@@ -134,6 +159,7 @@ export type CommitGraphOutbound =
           allRepositories?: boolean;
       }
     | { type: "chooseWorktreeLocation"; currentLocation?: string }
+    | { type: "createBatchWorktrees"; request: BatchWorktreeRequest }
     | { type: "createWorktree"; payload: CreateWorktreePayload }
     | { type: "openWorktree"; payload: WorktreePathPayload }
     | { type: "deleteWorktree"; payload: WorktreePathPayload }
@@ -183,7 +209,9 @@ export type CommitGraphInbound =
     | { type: "setSelectedBranch"; branch: string | null }
     | { type: "setFilterText"; text: string }
     | { type: "openBranchPopup" }
-    | { type: "openWorktreesDialog"; repoRoot?: string }
+    | { type: "openWorktreesDialog"; repoRoot?: string; groups?: WorktreeGroups }
+    | { type: "openBatchWorktrees"; id: number; repos: BatchWorktreeRepo[] }
+    | { type: "batchWorktreeResult"; result: BatchWorktreeResult }
     | { type: "openWorktreeDialog"; payload: OpenWorktreeDialogPayload }
     | { type: "worktreeLocationSelected"; location: string }
     | { type: "worktreeCreateResult"; success: true; path: string }

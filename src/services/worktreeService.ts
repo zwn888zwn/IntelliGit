@@ -1,3 +1,4 @@
+import { sanitizeWorktreeNamePart } from "../utils/worktreeBranch";
 import { readBranchTracking } from "../git/branchTracking";
 import type { GitExecutor } from "../git/executor";
 import * as fs from "fs/promises";
@@ -21,16 +22,9 @@ export interface WorktreeAddArgsInput {
 
 export { resolveRemoteBranchTarget } from "../utils/worktreeBranch";
 
-const WORKTREE_LOCAL_PATHS = [".envrc", ".vscode"] as const;
+export { sanitizeWorktreeNamePart };
 
-export function sanitizeWorktreeNamePart(value: string): string {
-    const sanitized = replaceControlCharsWithDash(value.trim())
-        .replace(/[\\/]+/g, "-")
-        .replace(/[^A-Za-z0-9._@-]+/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^[.-]+|[.-]+$/g, "");
-    return sanitized || "worktree";
-}
+const WORKTREE_LOCAL_PATHS = [".envrc", ".vscode"] as const;
 
 export function getDefaultWorktreeLocation(repoRoot: string): string {
     return path.dirname(repoRoot);
@@ -181,7 +175,7 @@ export async function resolveAndValidateWorktreeTarget(
 
     const targetPath = path.join(trimmedLocation, trimmedProjectName);
     try {
-        await fs.stat(targetPath);
+        await fs.lstat(targetPath);
         throw new Error(`Target directory already exists: ${targetPath}`);
     } catch (error) {
         if (isNodeError(error) && error.code === "ENOENT") return targetPath;
@@ -354,22 +348,6 @@ function isValidBranchName(value: string): boolean {
     return value
         .split("/")
         .every((segment) => segment && !segment.startsWith(".") && !segment.endsWith(".lock"));
-}
-
-function replaceControlCharsWithDash(value: string): string {
-    let result = "";
-    let lastWasDash = false;
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        if (code <= 0x1f || code === 0x7f) {
-            if (!lastWasDash) result += "-";
-            lastWasDash = true;
-            continue;
-        }
-        result += value[i];
-        lastWasDash = value[i] === "-";
-    }
-    return result;
 }
 
 function containsControlChars(value: string): boolean {

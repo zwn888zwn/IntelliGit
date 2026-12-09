@@ -371,6 +371,10 @@ class MockCommitGraphViewProvider {
         root?: string;
     }>();
     private chooseWorktreeLocationEmitter = new MockEventEmitter<{ currentLocation?: string }>();
+    batchWorktrees = new MockEventEmitter<Record<string, unknown>>();
+    onBatchWorktrees = this.batchWorktrees.event;
+    openBatchWorktrees = vi.fn();
+    setBatchWorktreeResult = vi.fn();
     private createWorktreeEmitter = new MockEventEmitter<Record<string, unknown>>();
     private openWorktreeEmitter = new MockEventEmitter<{ repoRoot: string; path: string }>();
     private deleteWorktreeEmitter = new MockEventEmitter<{ repoRoot: string; path: string }>();
@@ -1954,7 +1958,7 @@ describe("extension integration", () => {
             "/repo-a",
             [{ path: "/repo-a", head: "feed1234", branch: "main", detached: false }],
         );
-        expect(latestCommitGraphProvider!.openWorktreesDialog).toHaveBeenCalledWith("/repo-a");
+        expect(latestCommitGraphProvider!.openWorktreesDialog).toHaveBeenCalledWith("/repo-a", {});
     });
 
     it("opens the new worktree dialog from the worktrees dialog create action", async () => {
@@ -1980,18 +1984,84 @@ describe("extension integration", () => {
         );
     });
 
-    it("asks for the new worktree repository when the list shows All", async () => {
+    it("opens a batch form with bases and path previews for All repositories", async () => {
         const { activate } = await import("../../src/extension");
         await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
-        const action = { action: "newWorktree", allRepositories: true };
-        showQuickPick.mockResolvedValueOnce(undefined);
-        await latestCommitGraphProvider!.emitBranchPopupAction(action);
-        expect(latestCommitGraphProvider!.openWorktreeDialog).not.toHaveBeenCalled();
-        showQuickPick.mockResolvedValueOnce({ root: "/repo-b" });
-        await latestCommitGraphProvider!.emitBranchPopupAction(action);
-        expect(latestCommitGraphProvider!.openWorktreeDialog).toHaveBeenCalledWith(expect.objectContaining({
-            repository: expect.objectContaining({ root: "/repo-b" }),
-        }));
+        await latestCommitGraphProvider!.emitBranchPopupAction({ action: "newWorktree", allRepositories: true });
+        const [, repos] = latestCommitGraphProvider!.openBatchWorktrees.mock.calls[0];
+        expect(repos.map((repo: { targetPrefix: string }) => repo.targetPrefix)).toEqual(["/repo-a-", "/repo-b-"]);
+        expect(repos[0].branches).toContainEqual(expect.objectContaining({ name: "main", isCurrent: true }));
+    });
+
+    it("preflights both Git repos, keeps a partial checkout and opens one workspace after retry", async () => {
+        const { activate } = await import("../../src/extension");
+        const { RepositoryContextService } = await import("../../src/services/RepositoryContextService");
+        const { GitExecutor } = await vi.importActual<typeof import("../../src/git/executor")>("../../src/git/executor");
+        const { GitOps } = await vi.importActual<typeof import("../../src/git/operations")>("../../src/git/operations");
+        const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-batch-")));
+        const storage = path.join(parent, "storage");
+        try {
+            await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, globalStorageUri: { fsPath: storage }, subscriptions: [] } as never);
+            const repos = [];
+            for (const [name, base] of [["client", "main"], ["server", "develop"]]) {
+                const root = path.join(parent, name);
+                await fs.mkdir(root);
+                const executor = new GitExecutor(root);
+                await executor.run(["init", "-b", base]);
+                await executor.run(["-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "test: ✅ Initialize fixture"]);
+                repos.push({ root, executor, gitOps: new GitOps(executor), info: { root, name, relativePath: name }, uri: { fsPath: root } });
+            }
+            const repoList = vi.spyOn(RepositoryContextService.prototype, "listRepositories").mockReturnValue(repos as never);
+            try {
+                const view = latestCommitGraphProvider!;
+                await view.emitBranchPopupAction({ action: "newWorktree", allRepositories: true });
+                const id = view.openBatchWorktrees.mock.calls[0][0];
+                const [client, server] = repos;
+                const branch = "feat/drawing";
+                const targets = [{ root: client.root, base: "main" }, { root: server.root, base: "develop" }];
+                const clientPath = client.root + "-feat-drawing", serverPath = server.root + "-feat-drawing";
+                await fs.mkdir(serverPath);
+                await view.batchWorktrees.fireAsync({ id, branch, targets });
+                expect(view.setBatchWorktreeResult.mock.lastCall![0].errors[server.root]).toMatch(/already exists/);
+                await expect(fs.stat(clientPath)).rejects.toMatchObject({ code: "ENOENT" });
+                await fs.rmdir(serverPath);
+
+                const refDir = path.join(server.root, ".git/refs/heads/feat");
+                await fs.mkdir(refDir);
+                const lock = path.join(refDir, "drawing.lock");
+                await fs.writeFile(lock, "");
+                await view.batchWorktrees.fireAsync({ id, branch, targets });
+                const partial = view.setBatchWorktreeResult.mock.lastCall![0];
+                expect(partial.created).toEqual({ [client.root]: clientPath });
+                expect(partial.errors[server.root]).toBeTruthy();
+                await fs.unlink(lock);
+
+                await view.batchWorktrees.fireAsync({ id, branch, targets: [targets[1]] });
+                expect(view.setBatchWorktreeResult.mock.lastCall![0]).toMatchObject({
+                    opened: true, created: { [server.root]: serverPath, [client.root]: clientPath }, errors: {},
+                });
+                const opens = executeCommandFallback.mock.calls.filter(([cmd]) => cmd === "vscode.openFolder");
+                expect(opens).toHaveLength(1);
+                expect(JSON.parse(await fs.readFile(opens[0][1].fsPath, "utf8")).folders.map((f: { path: string }) => f.path))
+                    .toEqual([clientPath, serverPath]);
+                const { worktreeGroupsFor } = await import("../../src/services/worktreeGroups");
+                const shared = await worktreeGroupsFor(storage, [clientPath, serverPath, client.root]);
+                expect(shared[clientPath][0]).toEqual(shared[serverPath][0]);
+                expect(shared[serverPath][0].roots).toEqual([clientPath, serverPath]);
+                expect(shared[client.root]).toBeUndefined();
+                for (const target of [clientPath, serverPath]) {
+                    expect((await new GitExecutor(target).run(["branch", "--show-current"])).trim()).toBe(branch);
+                }
+                // Editing the VS Code workspace does not change which repositories a group chat can access.
+                await fs.writeFile(opens[0][1].fsPath, JSON.stringify({ folders: [{ name: "client", path: client.root }] }));
+                expect((await worktreeGroupsFor(storage, [serverPath]))[serverPath][0].roots).toEqual([clientPath, serverPath]);
+                await server.executor.run(["worktree", "remove", serverPath]);
+                expect(await worktreeGroupsFor(storage, [clientPath])).toEqual({});
+                await server.executor.run(["worktree", "add", serverPath, branch]);
+                expect(await worktreeGroupsFor(storage, [clientPath])).toEqual({});
+            } finally { repoList.mockRestore(); }
+        } finally { await fs.rm(parent, { recursive: true, force: true }); }
     });
 
     it("opens all repository worktrees from the top-level branch popup action", async () => {
@@ -2026,7 +2096,7 @@ describe("extension integration", () => {
             "/repo-b",
             [{ path: "/repo-b", head: "feed1234", branch: "main", detached: false }],
         );
-        expect(latestCommitGraphProvider!.openWorktreesDialog).toHaveBeenCalledWith();
+        expect(latestCommitGraphProvider!.openWorktreesDialog).toHaveBeenCalledWith(undefined, {});
     });
 
     it("deletes a linked worktree with git worktree remove", async () => {

@@ -21,9 +21,9 @@ function chatTitle(chat: CodexThread): string {
     return chat.name?.trim() || chat.preview?.trim() || "Untitled chat";
 }
 
-async function connectCodex(): Promise<CodexAppServer> {
+async function connectCodex(group = false): Promise<CodexAppServer> {
     const file = await resolveCodexCli(vscode.workspace.getConfiguration("intelligit.codex").get<string>("executablePath"));
-    await checkCodexCapabilities(file);
+    await checkCodexCapabilities(file, group);
     const server = new CodexAppServer(file);
     try {
         await server.initialize();
@@ -34,20 +34,24 @@ async function connectCodex(): Promise<CodexAppServer> {
     }
 }
 
-async function selectProject(server: CodexAppServer, cwd: string): Promise<CodexProject | undefined> {
+async function selectProject(server: CodexAppServer, cwd: string, roots = [cwd]): Promise<CodexProject | undefined> {
     const projects = await server.list<CodexProject>("project/list");
-    const trees = parseWorktreeListPorcelain(await new GitExecutor(cwd).run(["worktree", "list", "--porcelain"]));
-    const siblings = new Set(await Promise.all(trees.map(async tree => pathKey(await realpath(tree.path).catch(() => tree.path)))));
-    if (!siblings.has(pathKey(cwd))) throw new Error("Select the root of a Git worktree.");
+    const families = await Promise.all(roots.map(async root => {
+        const trees = parseWorktreeListPorcelain(await new GitExecutor(root).run(["worktree", "list", "--porcelain"]));
+        const siblings = new Set(await Promise.all(trees.map(async tree => pathKey(await realpath(tree.path).catch(() => tree.path)))));
+        if (!siblings.has(pathKey(root))) throw new Error("Select the root of a registered Git worktree: " + root);
+        return siblings;
+    }));
     const matches = [];
     for (const project of projects) {
-        const roots = await Promise.all(project.roots.map(async root => pathKey(await realpath(root.path).catch(() => root.path))));
-        if (roots.some(root => siblings.has(root))) matches.push({ project, exact: roots.includes(pathKey(cwd)) });
+        const projectRoots = await Promise.all(project.roots.map(async root => pathKey(await realpath(root.path).catch(() => root.path))));
+        const count = families.filter(family => projectRoots.some(root => family.has(root))).length;
+        if (count) matches.push({ project, count, exact: projectRoots.includes(pathKey(cwd)) });
     }
     if (!matches.length) throw new Error("Add the main repository to Codex Projects once, then try Open in Codex again.");
-    const exact = matches.filter(match => match.exact);
-    const choices = exact.length ? exact : matches;
-    if (choices.length === 1) return choices[0].project;
+    const preferred = roots.length === 1 ? matches.filter(match => match.exact) : matches.filter(match => match.count === roots.length);
+    const choices = preferred.length ? preferred : matches;
+    if (choices.length === 1 && (roots.length === 1 || choices[0].count === roots.length)) return choices[0].project;
     return (await vscode.window.showQuickPick(choices.map(({ project }) => ({
         label: project.name, description: project.roots.map(root => root.path).join(", "), project,
     })), { title: "Open in Codex · Choose the existing project" }))?.project;
@@ -112,11 +116,17 @@ export async function worktreeChatSummaries(storage: string, paths: string[]): P
     }
 }
 
-async function createProjectChat(server: CodexAppServer, cwd: string, drafts: string): Promise<CodexThread | undefined> {
-    const project = await selectProject(server, cwd);
+async function createProjectChat(server: CodexAppServer, cwd: string, drafts: string, groupRoots?: string[]): Promise<CodexThread | undefined> {
+    const project = await selectProject(server, cwd, groupRoots);
     if (!project) return undefined;
     await mkdir(drafts, { recursive: true });
-    const { thread } = await server.request<{ thread: CodexThread }>("thread/start", { cwd, projectId: project.id });
+    const { thread, runtimeWorkspaceRoots } = await server.request<{ thread: CodexThread; runtimeWorkspaceRoots?: string[] }>("thread/start", {
+        cwd, projectId: project.id, ...(groupRoots && { runtimeWorkspaceRoots: groupRoots }),
+    });
+    if (groupRoots && (!Array.isArray(runtimeWorkspaceRoots) || runtimeWorkspaceRoots.length !== groupRoots.length ||
+        !groupRoots.every(root => runtimeWorkspaceRoots.some(actual => pathKey(actual) === pathKey(root))))) {
+        throw new Error("Codex did not confirm every worktree in the group. Update the Codex desktop app and try again.");
+    }
     if (!isThreadId(thread.id) || pathKey(thread.cwd) !== pathKey(cwd) || thread.projectId !== project.id) {
         throw new Error("Codex returned a different worktree or project. Opening the chat was cancelled.");
     }
@@ -125,6 +135,23 @@ async function createProjectChat(server: CodexAppServer, cwd: string, drafts: st
     await server.request("thread/section/move", { threadId: thread.id, sectionId: thread.section?.id ?? null });
     await writeFile(path.join(drafts, thread.id), "");
     return thread;
+}
+
+export async function openWorktreeGroupInCodex(storage: string, paths: string[]): Promise<string | undefined> {
+    if (!vscode.workspace.isTrusted || vscode.env.remoteName) throw new Error("Choose a trusted local workspace.");
+    const roots = await Promise.all(paths.map(location => realpath(location)));
+    if (roots.length < 2 || new Set(roots.map(pathKey)).size !== roots.length) throw new Error("Choose a batch with at least two distinct worktrees.");
+    const server = await connectCodex(true);
+    try {
+        const thread = await createProjectChat(server, roots[0], draftDirectory(storage, roots[0]), roots);
+        if (!thread) return;
+        if (!await vscode.env.openExternal(vscode.Uri.parse("codex://threads/" + thread.id))) {
+            throw new Error("Could not open Codex desktop. Resume the chat from " + roots[0] + ".");
+        }
+        return thread.id;
+    } finally {
+        server.close();
+    }
 }
 
 export function registerCodexWorktree(context: vscode.ExtensionContext): void {

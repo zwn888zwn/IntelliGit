@@ -7,6 +7,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { createRoot } from "react-dom/client";
 import { ChakraProvider } from "@chakra-ui/react";
 import { BranchColumn } from "./BranchColumn";
+import { BatchWorktreeDialog } from "./branch-column/components/BatchWorktreeDialog";
 import { EditHistoryDialog } from "./commit-list/EditHistoryDialog";
 import { CommitList } from "./CommitList";
 import { fitGraphPaneWidths } from "./commit-list/panelLayout";
@@ -28,9 +29,10 @@ import type {
     CommitAction,
     CommitGraphOutbound,
     CommitGraphInbound,
+    BatchWorktreeResult,
     CreateWorktreePayload,
     OpenWorktreeDialogPayload,
-    WorktreePathPayload,
+    WorktreeGroups, WorktreePathPayload,
 } from "./commitGraphTypes";
 import { getVsCodeApi } from "./shared/vscodeApi";
 import theme from "./commit-panel/theme";
@@ -152,10 +154,13 @@ function App(): React.ReactElement {
     const [branchFolderIconsByName, setBranchFolderIconsByName] = useState<
         ThemeFolderIconMap | undefined
     >(undefined);
+    const [batchDialog, setBatchDialog] = useState<Extract<CommitGraphInbound, { type: "openBatchWorktrees" }>>();
+    const [batchBusy, setBatchBusy] = useState(false);
+    const [batchResult, setBatchResult] = useState<BatchWorktreeResult>();
     const [historyEdit, setHistoryEdit] = useState<Extract<CommitGraphInbound, { type: "editHistory" }>>();
     const [branchPopupRequest, setBranchPopupRequest] = useState<{ seq: number } | null>(null);
     const [worktreeDialog, setWorktreeDialog] = useState<OpenWorktreeDialogPayload | null>(null);
-    const [worktreesDialogScope, setWorktreesDialogScope] = useState<{ repoRoot?: string } | null>(
+    const [worktreesDialogScope, setWorktreesDialogScope] = useState<{ repoRoot?: string; groups?: WorktreeGroups } | null>(
         null,
     );
     const [worktreeLocationSelection, setWorktreeLocationSelection] = useState<{
@@ -363,8 +368,19 @@ function App(): React.ReactElement {
                     setBranchPopupRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1 }));
                     break;
                 case "openWorktreesDialog":
-                    setWorktreesDialogScope({ repoRoot: data.repoRoot });
+                    setWorktreesDialogScope({ repoRoot: data.repoRoot, groups: data.groups });
                     setWorktreeDeleteResult(null);
+                    break;
+                case "openBatchWorktrees":
+                    setWorktreesDialogScope(null);
+                    setBatchDialog(data);
+                    setBatchResult(undefined);
+                    setBatchBusy(false);
+                    break;
+                case "batchWorktreeResult":
+                    setBatchResult(data.result);
+                    setBatchBusy(false);
+                    if (data.result.opened) setBatchDialog(undefined);
                     break;
                 case "openWorktreeDialog":
                     setWorktreeDialog(data.payload);
@@ -578,6 +594,12 @@ function App(): React.ReactElement {
 
     return (
         <>
+            {batchDialog && <BatchWorktreeDialog key={batchDialog.id} repos={batchDialog.repos} busy={batchBusy}
+                result={batchResult?.id === batchDialog.id ? batchResult : undefined}
+                close={() => setBatchDialog(undefined)} submit={(branch, targets) => {
+                    setBatchBusy(true);
+                    vscode.postMessage({ type: "createBatchWorktrees", request: { id: batchDialog.id, branch, targets } });
+                }} />}
             {historyEdit && <EditHistoryDialog key={historyEdit.id} prompt={historyEdit.prompt} finish={message => {
                 vscode.postMessage({ type: "finishHistoryEdit", id: historyEdit.id, message });
                 setHistoryEdit(undefined);

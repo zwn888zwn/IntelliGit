@@ -24,9 +24,10 @@ import type {
     CommitGraphOutbound,
     CommitGraphInbound,
     EditHistoryPrompt,
+    BatchWorktreeRepo, BatchWorktreeRequest, BatchWorktreeResult,
     CreateWorktreePayload,
     OpenWorktreeDialogPayload,
-    WorktreePathPayload,
+    WorktreeGroups, WorktreePathPayload,
     WorktreeChatSummary,
 } from "../webviews/react/commitGraphTypes";
 import { getErrorMessage } from "../utils/errors";
@@ -104,6 +105,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         currentLocation?: string;
     }>();
     readonly onChooseWorktreeLocation = this._onChooseWorktreeLocation.event;
+
+    private readonly _onBatchWorktrees = new vscode.EventEmitter<BatchWorktreeRequest>();
+    readonly onBatchWorktrees = this._onBatchWorktrees.event;
 
     private readonly _onCreateWorktree = new vscode.EventEmitter<CreateWorktreePayload>();
     readonly onCreateWorktree = this._onCreateWorktree.event;
@@ -326,6 +330,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                             currentLocation: msg.currentLocation,
                         });
                         break;
+                    case "createBatchWorktrees":
+                        this._onBatchWorktrees.fire(msg.request);
+                        break;
                     case "createWorktree":
                         this._onCreateWorktree.fire(msg.payload);
                         break;
@@ -394,6 +401,14 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         this.postToWebview({ type: "openBranchPopup" });
     }
 
+    openBatchWorktrees(id: number, repos: BatchWorktreeRepo[]): void {
+        this.postToWebview({ type: "openBatchWorktrees", id, repos });
+    }
+
+    setBatchWorktreeResult(result: BatchWorktreeResult): void {
+        this.postToWebview({ type: "batchWorktreeResult", result });
+    }
+
     openWorktreeDialog(payload: OpenWorktreeDialogPayload): void {
         this.postToWebview({ type: "openWorktreeDialog", payload });
     }
@@ -421,11 +436,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         });
     }
 
-    openWorktreesDialog(root?: string): void {
+    openWorktreesDialog(root?: string, groups?: WorktreeGroups): void {
         this.postToWebview(
-            root
-                ? { type: "openWorktreesDialog", repoRoot: root }
-                : { type: "openWorktreesDialog" },
+            { type: "openWorktreesDialog", repoRoot: root, groups },
         );
     }
 
@@ -1213,6 +1226,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         this._onBranchPopupAction.dispose();
         this._onChooseWorktreeLocation.dispose();
         this._onCreateWorktree.dispose();
+        this._onBatchWorktrees.dispose();
         this._onOpenWorktree.dispose();
         this._onDeleteWorktree.dispose();
         this._onCommitAction.dispose();

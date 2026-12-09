@@ -807,7 +807,7 @@ describe("CommitGraphApp integration", () => {
         act(() => {
             window.dispatchEvent(
                 new MessageEvent("message", {
-                    data: { type: "openWorktreesDialog" },
+                    data: { type: "openWorktreesDialog", groups: { "/repo-b-feature": [{ id: "batch-id", names: ["repo-a", "repo-b"] }] } },
                 }),
             );
         });
@@ -830,12 +830,50 @@ describe("CommitGraphApp integration", () => {
             row.textContent?.includes("/repo-b-feature"),
         ) as HTMLElement;
         expect(linkedRow).toBeTruthy();
+        act(() => { linkedRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+        await flush();
+        expect(document.body.textContent).toContain("Open this Worktree in Codex · repo-b");
+        const groupAction = Array.from(document.querySelectorAll('[role="menuitem"]')).find(el =>
+            el.textContent?.includes("Open group in Codex (2) · repo-a + repo-b"));
+        fireClick(groupAction as HTMLElement);
+        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openWorktree", payload: {
+            repoRoot: "/repo-b", path: "/repo-b-feature", codexAction: "openGroupInCodex", groupId: "batch-id", resumeTarget: undefined,
+        } });
 
         const closeButton = Array.from(document.querySelectorAll("button")).find(
             (button) => button.textContent?.trim() === "Close",
         );
         fireClick(closeButton ?? null);
         await flush();
+    });
+
+    it("submits per-repository bases and retries only the failed worktree", async () => {
+        vi.resetModules();
+        const api = installVsCodeMock();
+        createRootHost();
+        await import("../../src/webviews/react/CommitGraphApp");
+        await flush();
+        const send = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
+        const repos = ["client", "server", "rpc"].map(name => ({
+            name, root: "/" + name, targetPrefix: "/" + name + "-",
+            branches: [{ name: "main", isCurrent: true }, { name: "develop", isCurrent: false }],
+        }));
+        send({ type: "openBatchWorktrees", id: 1, repos });
+        await flush();
+        const dialog = document.querySelector('[role="dialog"]')!;
+        const button = (label: string) => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === label)!;
+        fireInput(dialog.querySelector("input[placeholder]")!, "feat/drawing");
+        fireClick(dialog.querySelectorAll('input[type="checkbox"]')[2] as HTMLElement);
+        const server = dialog.querySelector('select[aria-label="server base branch"]') as HTMLSelectElement;
+        act(() => { server.value = "develop"; server.dispatchEvent(new Event("change", { bubbles: true })); });
+        const targets = [{ root: "/client", base: "main" }, { root: "/server", base: "develop" }];
+        fireClick(button("Create 2 worktrees"));
+        expect(api.postMessage).toHaveBeenCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets } });
+        send({ type: "batchWorktreeResult", result: { id: 1, created: { "/client": "/client-feat-drawing" }, errors: { "/server": "locked" } } });
+        await flush();
+        expect(dialog.textContent).toContain("locked");
+        fireClick(button("Retry 1 worktree"));
+        expect(api.postMessage).toHaveBeenLastCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets: targets.slice(1) } });
     });
 
     it("renders the new worktree dialog and submits a new-branch payload", async () => {
