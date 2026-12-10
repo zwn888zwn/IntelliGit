@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -41,6 +41,112 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+it.each([
+    "direct", "cancel", "stash", "reapply", "conflict", "untracked collision", "target moved", "local status changed",
+])("switches branches with local edits (%s)", async mode => {
+    const lines = Array.from({ length: 30 }, (_, i) => "base line " + i);
+    const replace = (text: string[], line: number, value: string) => text.map((old, i) => i === line ? value : old);
+    const write = (text: string[]) => writeFileSync(join(root, "shared.txt"), text.join("\n") + "\n");
+    write(lines);
+    git("add", "shared.txt");
+    git("commit", "-qm", "test: ✅ Add shared file");
+    git("switch", "-qc", "topic");
+    const stagedLine = 2;
+    const topicLine = mode === "conflict" ? stagedLine : 25;
+    if (mode !== "direct" && mode !== "untracked collision") {
+        write(replace(lines, topicLine, "target branch edit"));
+        git("commit", "-qam", "test: ✅ Change shared file on topic");
+    } else {
+        commit("added-on-topic.txt", "test: ✅ Add file on topic");
+    }
+    git("switch", "-q", "main");
+    const staged = replace(lines, stagedLine, "staged local edit");
+    write(staged);
+    git("add", "shared.txt");
+    const working = replace(staged, 13, "unstaged local edit");
+    write(working);
+    const untracked = mode === "untracked collision" ? "added-on-topic.txt" : "untracked.txt";
+    writeFileSync(join(root, untracked), "untracked contents\n");
+
+    const repository = { root, executor, gitOps, uri: { fsPath: root } as vscode.Uri,
+        info: { root, name: "fixture", repoId: ".", color: "#888" } };
+    const openConflictSession = vi.fn();
+    const checkout = createBranchCommands({
+        requireRepository: () => repository, openConflictSession, refreshConflictUi: vi.fn(), finalizeMergeIfReady: vi.fn(),
+    }).find(command => command.id === "intelligit.checkout")!;
+    const backup = vi.spyOn(gitOps, "shelveSave");
+    const prompt = vi.mocked(vscode.window.showWarningMessage);
+    if (mode === "target moved") {
+        prompt.mockImplementationOnce(async () => {
+            git("branch", "-m", "topic", "renamed-topic");
+            return "Stash and Switch" as never;
+        });
+    } else if (mode === "local status changed") {
+        prompt.mockImplementationOnce(async () => {
+            writeFileSync(join(root, "added-while-confirming.txt"), "new local edit\n");
+            return "Stash and Switch" as never;
+        });
+    } else if (mode !== "direct" && mode !== "cancel") {
+        prompt.mockResolvedValueOnce((mode === "stash" ? "Stash and Switch" : "Switch and Reapply Changes") as never);
+    }
+    const originalStatus = git("status", "--porcelain");
+    await checkout.handler({ branch: { name: "topic", hash: git("rev-parse", "topic"), isRemote: false, isCurrent: false, ahead: 0, behind: 0 } });
+    if (mode === "direct") {
+        expect(prompt).not.toHaveBeenCalled();
+    } else {
+        expect(prompt).toHaveBeenNthCalledWith(1, expect.stringContaining("would overwrite local changes"),
+            expect.objectContaining({ modal: true }), "Stash and Switch", "Switch and Reapply Changes");
+    }
+    if (mode === "cancel" || mode === "target moved" || mode === "local status changed") {
+        expect(git("branch", "--show-current")).toBe("main");
+        expect(readFileSync(join(root, "shared.txt"), "utf8")).toBe(working.join("\n") + "\n");
+        expect(git("show", ":shared.txt")).toBe(staged.join("\n"));
+        expect(readFileSync(join(root, untracked), "utf8")).toBe("untracked contents\n");
+        expect(git("stash", "list")).toBe("");
+        expect(backup).toHaveBeenCalledTimes(mode === "target moved" ? 1 : 0);
+        expect(openConflictSession).not.toHaveBeenCalled();
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        if (mode === "local status changed") {
+            expect(readFileSync(join(root, "added-while-confirming.txt"), "utf8")).toBe("new local edit\n");
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("changed while confirming"));
+        } else {
+            expect(git("status", "--porcelain")).toBe(originalStatus);
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(mode === "target moved" ? 1 : 0);
+        }
+        return;
+    }
+    expect(git("branch", "--show-current")).toBe("topic");
+    if (mode === "stash") {
+        expect(git("status", "--porcelain")).toBe("");
+        expect(git("show", "stash@{0}^2:shared.txt")).toBe(staged.join("\n"));
+        expect(git("show", "stash@{0}:shared.txt")).toBe(working.join("\n"));
+        expect(git("show", "stash@{0}^3:" + untracked)).toBe("untracked contents");
+        expect(openConflictSession).not.toHaveBeenCalled();
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("Your changes are in Stash"));
+    } else if (mode === "conflict") {
+        expect(openConflictSession).toHaveBeenCalledWith({ repository, sourceBranch: "Local changes", targetBranch: "topic" });
+        expect(git("show", ":2:shared.txt")).toContain("target branch edit");
+        expect(git("show", ":3:shared.txt")).toContain("staged local edit");
+        expect(git("show", "stash@{0}^2:shared.txt")).toBe(staged.join("\n"));
+        expect(git("show", "stash@{0}:shared.txt")).toBe(working.join("\n"));
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    } else if (mode === "untracked collision") {
+        expect(openConflictSession).not.toHaveBeenCalled();
+        expect(git("show", "stash@{0}^3:" + untracked)).toBe("untracked contents");
+        expect(readFileSync(join(root, untracked), "utf8")).toBe("test: ✅ Add file on topic\n");
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Check Stash"));
+    } else {
+        expect(openConflictSession).not.toHaveBeenCalled();
+        const expected = mode === "direct" ? working : replace(working, topicLine, "target branch edit");
+        const expectedIndex = mode === "direct" ? staged : replace(staged, topicLine, "target branch edit");
+        expect(readFileSync(join(root, "shared.txt"), "utf8")).toBe(expected.join("\n") + "\n");
+        expect(git("show", ":shared.txt")).toBe(expectedIndex.join("\n"));
+        expect(git("stash", "list")).toBe("");
+        expect(backup).toHaveBeenCalledTimes(mode === "direct" ? 0 : 1);
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith("Checked out topic");
+    }
+});
+
 it.each([false, true])("reports the actual Merge outcome (conflicting: %s)", async conflicting => {
     git("switch", "-qc", "topic");
     commit(conflicting ? "base" : "feature", "incoming");
@@ -64,6 +170,35 @@ it.each([false, true])("reports the actual Merge outcome (conflicting: %s)", asy
     expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
     expect(git("rev-parse", "HEAD")).toBe(local);
     expect(git("status", "--porcelain")).toBe("UU base");
+});
+
+it("stashes only the selected linked worktree's changes before switching", async () => {
+    git("switch", "-qc", "topic");
+    commit("base", "target edit");
+    git("switch", "-q", "main");
+    writeFileSync(join(root, "base"), "older stashed edit\n");
+    git("stash", "push", "-m", "Older stash");
+    const olderStash = git("rev-parse", "stash@{0}");
+    const linked = join(root, "linked-fixture");
+    git("worktree", "add", "-qb", "linked", linked);
+    writeFileSync(join(root, "base"), "current edit in main worktree\n");
+    writeFileSync(join(linked, "base"), "current edit in linked worktree\n");
+
+    const linkedExecutor = new GitExecutor(linked);
+    const repository = { root: linked, executor: linkedExecutor, gitOps: new GitOps(linkedExecutor), uri: { fsPath: linked } as vscode.Uri,
+        info: { root: linked, name: "linked", repoId: "linked", color: "#888" } };
+    const checkout = createBranchCommands({
+        requireRepository: () => repository, openConflictSession: vi.fn(), refreshConflictUi: vi.fn(), finalizeMergeIfReady: vi.fn(),
+    }).find(command => command.id === "intelligit.checkout")!;
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce("Stash and Switch" as never);
+    await checkout.handler({ branch: { name: "topic", hash: git("rev-parse", "topic"), isRemote: false, isCurrent: false, ahead: 0, behind: 0 } });
+
+    expect(git("-C", linked, "branch", "--show-current")).toBe("topic");
+    expect(git("-C", linked, "status", "--porcelain")).toBe("");
+    expect(git("branch", "--show-current")).toBe("main");
+    expect(readFileSync(join(root, "base"), "utf8")).toBe("current edit in main worktree\n");
+    expect(git("show", "stash@{0}:base")).toBe("current edit in linked worktree");
+    expect(git("rev-parse", "stash@{1}")).toBe(olderStash);
 });
 
 function drop(hash: string) {

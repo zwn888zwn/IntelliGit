@@ -156,21 +156,17 @@ export async function checkoutBranch(
     currentBranches: Branch[],
     executor: GitExecutor,
 ): Promise<string> {
-    if (!branch.isRemote) {
-        const name = branch.refName ?? branch.name;
-        await executor.run(["checkout", name]);
-        return name;
-    }
+    const { name, remoteRef } = getBranchCheckoutTarget(branch, currentBranches);
+    await executor.run(remoteRef ? ["checkout", "--track", remoteRef] : ["checkout", name]);
+    return name;
+}
 
-    const localName = getLocalNameFromRemote(branch.refName ?? branch.name);
-    const existingLocal = currentBranches.find((b) => !b.isRemote && (b.refName ?? b.name) === localName);
-    if (existingLocal) {
-        await executor.run(["checkout", localName]);
-        return localName;
-    }
-
-    await executor.run(["checkout", "--track", branch.refName ? `refs/remotes/${branch.refName}` : branch.name]);
-    return localName;
+export function getBranchCheckoutTarget(branch: Branch, branches: Branch[]): { name: string; remoteRef?: string } {
+    const ref = branch.refName ?? branch.name;
+    if (!branch.isRemote) return { name: ref };
+    const name = getLocalNameFromRemote(ref);
+    const existing = branches.some(item => !item.isRemote && (item.refName ?? item.name) === name);
+    return existing ? { name } : { name, remoteRef: branch.refName ? `refs/remotes/${ref}` : ref };
 }
 
 export async function buildCommitFilePatch(

@@ -3,6 +3,7 @@
 // in the branch column: checkout, rebase, merge, push, delete, etc.
 
 import * as vscode from "vscode";
+import { randomUUID } from "node:crypto";
 import { readBranchTracking } from "../git/branchTracking";
 import { UpstreamPushDeclinedError } from "../git/operations";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
@@ -12,6 +13,7 @@ import { runWithNotificationProgress } from "../utils/notifications";
 import { showPushSuccessWithRequestLink } from "../utils/pushMergeRequest";
 import {
     checkoutBranch,
+    getBranchCheckoutTarget,
     getCheckedOutBranchName,
     getLocalBranchMergeStatusForDelete,
     isValidBranchName,
@@ -36,6 +38,109 @@ export interface BranchCommandItem { branch?: Branch; repoRoot?: string }
 export interface BranchCommandEntry {
     id: string;
     handler: (item: BranchCommandItem) => Promise<void>;
+}
+
+const activeCheckouts = new Set<string>();
+
+export async function checkoutBranchKeepingChanges(
+    repository: RepositoryEntry,
+    branch: Branch,
+    branches: Branch[],
+    openConflictSession: BranchCommandDeps["openConflictSession"],
+    refreshConflictUi: BranchCommandDeps["refreshConflictUi"],
+): Promise<{ name: string; keptStash?: string } | undefined> {
+    const { executor, gitOps, root } = repository;
+    if (activeCheckouts.has(root)) throw new Error("A branch switch is already running in this worktree.");
+    activeCheckouts.add(root);
+    try {
+        const { name, remoteRef } = getBranchCheckoutTarget(branch, branches);
+        const args = ["switch", "--no-guess", "--no-overwrite-ignore",
+            ...(remoteRef ? ["--track", "-c", name, "--", remoteRef] : ["--", name])];
+        const git = (args: string[]) => executor.runWithStderr(args, undefined, { LC_ALL: "C" });
+        const before = await readCheckoutHead(executor);
+        const status = () => executor.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+        let blockedStatus: string;
+        try {
+            await git(args);
+            return { name };
+        } catch (error) {
+            // Hooks, pending merges and branches in other worktrees are not an overwrite refusal.
+            if (!/^(?:error: )?(?:Your local changes to the following files|The following untracked working tree files) would be overwritten by checkout:/im.test(getErrorMessage(error))) {
+                throw error;
+            }
+            blockedStatus = await status();
+            if (!blockedStatus || await readCheckoutHead(executor) !== before) throw error;
+        }
+
+        const keepInStash = "Stash and Switch";
+        const restoreAfterSwitch = "Switch and Reapply Changes";
+        const choice = await vscode.window.showWarningMessage(
+            `Switching to '${name}' would overwrite local changes.`,
+            { modal: true, detail: "Both options save staged, unstaged and untracked files to Stash before switching. You can leave them in Stash or reapply them on the destination branch." },
+            keepInStash, restoreAfterSwitch,
+        );
+        if (choice !== keepInStash && choice !== restoreAfterSwitch) return undefined;
+
+        if (await readCheckoutHead(executor) !== before || await status() !== blockedStatus) {
+            throw new Error("The branch or working files changed while confirming. Try switching again.");
+        }
+        const message = `IntelliGit checkout to ${name} (${randomUUID()})`;
+        await gitOps.shelveSave(undefined, message);
+        const backup = (await gitOps.listShelved()).find(entry => entry.message.endsWith(": " + message));
+        if (!backup) throw new Error("Could not locate the checkout backup. Check Stash before retrying.");
+        try {
+            if (await readCheckoutHead(executor) !== before || await status()) {
+                throw new Error("The branch or working files changed before switching.");
+            }
+            await git(args);
+        } catch (error) {
+            if (await readCheckoutHead(executor) === before && !await status()) {
+                try {
+                    await gitOps.shelvePop(backup.hash);
+                } catch (restoreError) {
+                    throw new Error(`${getErrorMessage(error)}\nCould not fully restore the checkout backup: ${getErrorMessage(restoreError)}. Check Stash for '${message}'.`);
+                }
+                throw error;
+            }
+            throw new Error(`${getErrorMessage(error)}\nYour original changes are backed up in Stash as '${message}'.`);
+        }
+        if (choice === keepInStash) return { name, keptStash: message };
+
+        try {
+            if (await getCheckedOutBranchName(executor) !== name || await status()) {
+                throw new Error("The destination branch or working files changed before restoring changes.");
+            }
+            const head = await readCheckoutHead(executor);
+            try {
+                await git(["stash", "apply", "--index", backup.hash]);
+            } catch (error) {
+                // If the index patch was rejected without changing any files, let Git
+                // do the three-way merge. Keep the original index in the backup on conflicts.
+                if (!/conflicts in index/i.test(getErrorMessage(error)) ||
+                    await status() || await readCheckoutHead(executor) !== head) throw error;
+                await git(["stash", "apply", "--no-index", backup.hash]);
+                // The working files merged but Git could not restore the original staging.
+                vscode.window.showWarningMessage(`Switched to ${name}. Changes were restored; their original staging is saved in Stash as '${message}'.`);
+                return { name };
+            }
+        } catch (error) {
+            if ((await gitOps.getConflictFilesDetailed()).length) {
+                await openConflictSession({ repository, sourceBranch: "Local changes", targetBranch: name });
+                await refreshConflictUi();
+                vscode.window.showWarningMessage(`Switched to ${name} with conflicts. The original changes are backed up in Stash as '${message}'.`);
+                return undefined;
+            }
+            throw new Error(`Switched to ${name}, but Git could not fully restore the local changes. Check Stash for '${message}'.\n${getErrorMessage(error)}`);
+        }
+        try {
+            await gitOps.shelveDelete(backup.hash);
+        } catch (error) {
+            vscode.window.showWarningMessage(`Local changes restored. The backup '${message}' is still in Stash: ${getErrorMessage(error)}`);
+        }
+        return { name };
+    } finally {
+        activeCheckouts.delete(root);
+    }
 }
 
 /** Returns false when the merge must be finished in the conflicts panel. */
@@ -154,16 +259,20 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
         {
             id: "intelligit.checkout",
             handler: async (item, repository) => {
-                const { executor, gitOps } = repository;
+                const { gitOps } = repository;
                 const branch = item.branch;
                 if (!branch) return;
                 try {
-                    const checkedOut = await checkoutBranch(branch, branch.isRemote ? await gitOps.getBranches() : [], executor);
-                    vscode.window.showInformationMessage(`Checked out ${checkedOut}`);
-                    await vscode.commands.executeCommand("intelligit.refresh");
+                    const checkedOut = await checkoutBranchKeepingChanges(repository, branch, branch.isRemote ? await gitOps.getBranches() : [],
+                        openConflictSession, refreshConflictUi);
+                    if (checkedOut) vscode.window.showInformationMessage(checkedOut.keptStash
+                        ? `Checked out ${checkedOut.name}. Your changes are in Stash as '${checkedOut.keptStash}'.`
+                        : `Checked out ${checkedOut.name}`);
                 } catch (err) {
                     const msg = getErrorMessage(err);
                     vscode.window.showErrorMessage(`Checkout failed: ${msg}`);
+                } finally {
+                    await vscode.commands.executeCommand("intelligit.refresh");
                 }
             },
         },

@@ -21,7 +21,7 @@ import type { Branch, CommitDetail, GitWorktree, ProjectComparisonTarget } from 
 import { getErrorMessage } from "./utils/errors";
 import { assertRepoRelativePath, deleteFileWithFallback } from "./utils/fileOps";
 import { handleCommitContextAction } from "./commands/commitCommands";
-import { createBranchCommands, mergeBranchIntoCurrent, updateBranchFromUpstream } from "./commands/branchCommands";
+import { checkoutBranchKeepingChanges, createBranchCommands, mergeBranchIntoCurrent, updateBranchFromUpstream } from "./commands/branchCommands";
 import { BranchStatusBarController } from "./commands/branchPopup";
 import { registerProjectSwitcher } from "./commands/projectPopup";
 import { RefreshService } from "./services/refreshService";
@@ -1539,19 +1539,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             targets.push({ repository, branch, branches });
         }
 
+        let switched = 0;
+        let stashed = 0;
         try {
-            await runWithNotificationProgress(`Checking out ${branchName} in all repositories...`, async () => {
+            const completed = await runWithNotificationProgress(`Checking out ${branchName} in all repositories...`, async () => {
                 for (const target of targets) {
-                    await checkoutBranch(target.branch, target.branches, target.repository.executor);
+                    const result = await checkoutBranchKeepingChanges(target.repository, target.branch, target.branches,
+                        openConflictSession, () => refreshService.refreshConflictUi());
+                    if (!result) return false;
+                    switched++;
+                    if (result.keptStash) stashed++;
                 }
+                return true;
             });
-            vscode.window.showInformationMessage(
-                `Checked out ${branchName} in ${targets.length} repositories.`,
+            const stashNote = stashed ? ` Local changes are in Stash for ${stashed} ${stashed === 1 ? "repository" : "repositories"}.` : "";
+            if (completed) vscode.window.showInformationMessage(
+                `Checked out ${branchName} in ${targets.length} repositories.${stashNote}`,
             );
-            await vscode.commands.executeCommand("intelligit.refresh");
+            else if (switched) vscode.window.showInformationMessage(
+                `Stopped the batch checkout after completing ${switched} of ${targets.length} repositories.${stashNote}`,
+            );
         } catch (error) {
             const message = getErrorMessage(error);
             vscode.window.showErrorMessage(`Checkout failed: ${message}`);
+        } finally {
+            await vscode.commands.executeCommand("intelligit.refresh");
         }
     };
 

@@ -28,12 +28,12 @@ export class GitExecutor {
         return this.git.raw(["-c", "core.quotepath=false", ...this.scopeToCheckout(args)]);
     }
 
-    async runWithStderr(args: string[], indexFile?: string): Promise<string> {
+    async runWithStderr(args: string[], indexFile?: string, env?: NodeJS.ProcessEnv): Promise<string> {
         const gitArgs = ["-c", "core.quotepath=false", ...this.scopeToCheckout(args)];
         return new Promise((resolve, reject) => {
             const child = spawn("git", gitArgs, {
                 cwd: this.repoRoot,
-                ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {}),
+                ...(indexFile || env ? { env: { ...process.env, ...env, ...(indexFile && { GIT_INDEX_FILE: indexFile }) } } : {}),
             });
             let stdout = "";
             let stderr = "";

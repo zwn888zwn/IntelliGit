@@ -4612,7 +4612,7 @@ describe("extension integration", () => {
         await activate(context);
 
         executorRun.mockImplementation(async (args: string[]) => {
-            if (args[0] === "checkout" && args[1] === "broken-branch")
+            if (args[0] === "switch" && args.at(-1) === "broken-branch")
                 throw new Error("checkout boom");
             if (args[0] === "rebase" && args[1] === "fail-rebase") throw new Error("rebase boom");
             if (args[0] === "merge" && args[1] === "fail-merge") throw new Error("merge boom");
