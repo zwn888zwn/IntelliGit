@@ -339,7 +339,7 @@
             },
             {
                 "command": "intelligit.refreshCommitGraph",
-                "title": "Refresh Commit Graph and CI",
+                "title": "Fetch and Refresh Commit Graph and CI",
                 "category": "IntelliGit",
                 "icon": "$(refresh)"
             },

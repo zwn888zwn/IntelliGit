@@ -408,6 +408,8 @@ class MockCommitGraphViewProvider {
         await this.openCommitChangesEmitter.fireAsync(payload);
     }
     setBranches = vi.fn();
+    getHistoryRepositories = vi.fn(() => [...repositoryEntries]);
+    refreshVisiblePipelineStatuses = vi.fn();
     setRepositoryContext = vi.fn();
     refresh = vi.fn(async () => undefined);
     filterByBranch = vi.fn(async () => undefined);
@@ -1427,6 +1429,46 @@ describe("extension integration", () => {
             await activation;
             registerWebviewViewProvider.mockImplementation(() => ({ dispose: vi.fn() }));
         }
+    });
+
+    it.each(["selected", "all", "failure", "repeat"])("fetches displayed repositories before manually refreshing (%s)", async mode => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: mockDisposables } as never);
+        const graph = latestCommitGraphProvider!;
+        const calls: string[] = [];
+        let release = () => {};
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const entries = repositoryEntries.map((entry, index) => ({
+            ...entry,
+            executor: { ...entry.executor, runWithStderr: vi.fn(async () => {
+                calls.push(entry.root);
+                if (mode === "repeat") await pending;
+                if (mode === "failure" && index === 0) throw new Error("remote unavailable");
+                return "";
+            }) },
+        }));
+        graph.getHistoryRepositories.mockReturnValue(mode === "selected" ? [entries[1]] : entries);
+        graph.refresh.mockClear();
+        const refresh = registeredCommands.get("intelligit.refreshCommitGraph")!;
+        const first = refresh() as Promise<void>;
+        if (mode === "repeat") {
+            await refresh();
+            expect(calls).toHaveLength(1);
+            release();
+        }
+        await first;
+        expect(calls).toEqual((mode === "selected" ? [entries[1]] : entries).map(entry => entry.root));
+        for (const entry of entries) {
+            expect(entry.executor.runWithStderr).toHaveBeenCalledTimes(mode === "selected" && entry !== entries[1] ? 0 : 1);
+        }
+        expect(entries[mode === "selected" ? 1 : 0].executor.runWithStderr).toHaveBeenCalledWith(
+            ["fetch", "--all", "--prune", "--recurse-submodules=no"]);
+        expect(graph.refresh).toHaveBeenCalled();
+        expect(graph.refreshVisiblePipelineStatuses).toHaveBeenCalledTimes(1);
+        if (mode === "failure") expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("remote unavailable"));
+        for (const entry of entries) entry.executor.runWithStderr.mockClear();
+        await registeredCommands.get("intelligit.refresh")!();
+        for (const entry of entries) expect(entry.executor.runWithStderr).not.toHaveBeenCalled();
     });
 
     it("activates and executes branch/file command handlers", async () => {

@@ -1848,10 +1848,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     // --- Commands ---
 
+    let refreshingCommitGraph = false;
     context.subscriptions.push(
         vscode.commands.registerCommand("intelligit.refreshCommitGraph", async () => {
-            await vscode.commands.executeCommand("intelligit.refresh");
-            commitGraph.refreshVisiblePipelineStatuses();
+            if (refreshingCommitGraph) return;
+            refreshingCommitGraph = true;
+            const repositories = commitGraph.getHistoryRepositories();
+            const errors: string[] = [];
+            try {
+                await runWithNotificationProgress("Fetching and refreshing commit graph...", async progress => {
+                    for (const repository of repositories) {
+                        progress.report({ message: repository.info.name });
+                        try {
+                            await repository.executor.runWithStderr(["fetch", "--all", "--prune", "--recurse-submodules=no"]);
+                        } catch (error) {
+                            errors.push(`${repository.info.name}: ${getErrorMessage(error)}`);
+                        }
+                    }
+                    await vscode.commands.executeCommand("intelligit.refresh");
+                    commitGraph.refreshVisiblePipelineStatuses();
+                });
+                if (errors.length) vscode.window.showErrorMessage(`Fetch failed:\n${errors.join("\n")}`);
+            } finally {
+                refreshingCommitGraph = false;
+            }
         }),
 
         vscode.commands.registerCommand("intelligit.refresh", async () => {
