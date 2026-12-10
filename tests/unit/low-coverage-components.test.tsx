@@ -90,7 +90,7 @@ describe("low coverage components", () => {
         expect(document.body.textContent).toContain("xnmdwaterWeb");
 
         const newWorktreeButton = Array.from(document.querySelectorAll("button")).find(
-            (button) => button.textContent?.trim() === "New Worktree...",
+            (button) => button.textContent?.trim() === "New Worktrees...",
         ) as HTMLButtonElement;
         expect(newWorktreeButton).toBeTruthy();
         expect(repoSelect.value).toBe("");
@@ -106,6 +106,7 @@ describe("low coverage components", () => {
 
         expect(document.querySelectorAll('[role="row"]')).toHaveLength(1);
         expect(document.querySelector('[role="row"]')?.textContent).toContain("/repos/xnmdwaterWeb-feature");
+        expect(newWorktreeButton.textContent?.trim()).toBe("New Worktree...");
 
         act(() => {
             newWorktreeButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));

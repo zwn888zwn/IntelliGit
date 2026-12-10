@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { describe, expect, it } from "vitest";
 import type { Branch } from "../../src/types";
+import { cleanupBatchWorkspaces, worktreeMarker } from "../../src/services/worktreeGroups";
 import {
     syncWorktreeMaster,
     buildWorktreeAddArgs,
@@ -37,6 +38,51 @@ function branch(overrides: Partial<Branch> = {}): Branch {
 }
 
 describe("worktreeService", () => {
+    it.each(["legacy", "edited", "concurrent"])("cleans generated batch workspaces without losing unrelated files (%s)", async mode => {
+        const storage = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-batch-cleanup-"));
+        const directory = path.join(storage, "workspaces", "batch-fixture");
+        const workspace = path.join(directory, "worktrees-feature.code-workspace");
+        const records = path.join(directory, "members.json");
+        try {
+            const members = [];
+            for (const name of ["client", "server"]) {
+                const checkout = path.join(storage, name);
+                await fs.mkdir(checkout);
+                await fs.writeFile(path.join(checkout, ".git"), "gitdir: fixture");
+                members.push({ name, path: checkout, marker: await worktreeMarker(checkout) });
+            }
+            await fs.mkdir(directory, { recursive: true });
+            const folders = members.map(({ name, path }) => ({ name, path }));
+            const contents = JSON.stringify({ folders, ...(mode === "edited" && { settings: { "editor.tabSize": 4 } }) }, null, 2) + "\n";
+            await fs.writeFile(workspace, contents);
+            if (mode !== "legacy") await fs.writeFile(records, JSON.stringify({ folders: members }));
+            const cleanup = (member: typeof members[number]) => cleanupBatchWorkspaces(storage, member.path, member.marker);
+            const [client, server] = members;
+            await fs.rm(client.path, { recursive: true });
+            if (mode === "concurrent") {
+                await fs.rm(server.path, { recursive: true });
+                await Promise.all([cleanup(client), cleanup(server)]);
+            } else {
+                await cleanup(client);
+                if (mode === "legacy") {
+                    expect(JSON.parse(await fs.readFile(workspace, "utf8")).folders).toEqual([folders[1]]);
+                } else {
+                    expect(await fs.readFile(workspace, "utf8")).toBe(contents);
+                }
+                await fs.rm(server.path, { recursive: true });
+                await cleanup(server);
+            }
+            if (mode === "edited") {
+                expect(await fs.readFile(workspace, "utf8")).toBe(contents);
+                await expect(fs.stat(records)).rejects.toMatchObject({ code: "ENOENT" });
+            } else {
+                await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+            }
+        } finally {
+            await fs.rm(storage, { recursive: true, force: true });
+        }
+    });
+
     it("fast-forwards checked-out and unchecked-out master, and refuses local divergence", async () => {
         const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-master-"));
         const upstream = path.join(tmp, "upstream");

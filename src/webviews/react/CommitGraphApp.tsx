@@ -595,10 +595,12 @@ function App(): React.ReactElement {
     return (
         <>
             {batchDialog && <BatchWorktreeDialog key={batchDialog.id} repos={batchDialog.repos} busy={batchBusy}
+                selectedRoots={batchDialog.selectedRoots}
                 result={batchResult?.id === batchDialog.id ? batchResult : undefined}
-                close={() => setBatchDialog(undefined)} submit={(branch, targets) => {
+                close={() => setBatchDialog(undefined)} submit={(branch, targets, destination) => {
                     setBatchBusy(true);
-                    vscode.postMessage({ type: "createBatchWorktrees", request: { id: batchDialog.id, branch, targets } });
+                    vscode.postMessage({ type: "createBatchWorktrees", request: { id: batchDialog.id, branch, targets,
+                        ...(destination && { destination }) } });
                 }} />}
             {historyEdit && <EditHistoryDialog key={historyEdit.id} prompt={historyEdit.prompt} finish={message => {
                 vscode.postMessage({ type: "finishHistoryEdit", id: historyEdit.id, message });

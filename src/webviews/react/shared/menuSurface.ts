@@ -3,6 +3,9 @@
 export const MENU_SURFACE_CSS = `
     .intelligit-menu-surface {
         --intelligit-menu-tint: var(--vscode-menu-background, #303033);
+    }
+    /* Keep the shared surface above the default component theme styles. */
+    :root .intelligit-menu-surface {
         background: var(--intelligit-menu-tint);
         color: var(--vscode-menu-foreground, #d8dbe2);
         border: 1px solid var(--vscode-menu-border, color-mix(in srgb, var(--vscode-menu-foreground, #fff) 18%, transparent));

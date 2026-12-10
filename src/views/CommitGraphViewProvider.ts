@@ -401,8 +401,8 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         this.postToWebview({ type: "openBranchPopup" });
     }
 
-    openBatchWorktrees(id: number, repos: BatchWorktreeRepo[]): void {
-        this.postToWebview({ type: "openBatchWorktrees", id, repos });
+    openBatchWorktrees(id: number, repos: BatchWorktreeRepo[], selectedRoots?: string[]): void {
+        this.postToWebview({ type: "openBatchWorktrees", id, repos, selectedRoots });
     }
 
     setBatchWorktreeResult(result: BatchWorktreeResult): void {

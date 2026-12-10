@@ -91,6 +91,7 @@ export interface BatchWorktreeRequest {
     id: number;
     branch: string;
     targets: { root: string; base: string }[];
+    destination?: "codex";
 }
 
 export interface BatchWorktreeResult {
@@ -116,7 +117,7 @@ export interface WorktreePathPayload {
     marker?: string;
     groupId?: string;
     resumeTarget?: CodexResumeTarget;
-    codexAction?: "openInCodex" | "openGroupInCodex" | "resumeCodex";
+    codexAction?: "openInCodex" | "openGroupInCodex" | "resumeCodex" | "resumeGroupInCodex";
     repoRoot: string;
     path: string;
 }
@@ -211,7 +212,7 @@ export type CommitGraphInbound =
     | { type: "setFilterText"; text: string }
     | { type: "openBranchPopup" }
     | { type: "openWorktreesDialog"; repoRoot?: string; groups?: WorktreeGroups }
-    | { type: "openBatchWorktrees"; id: number; repos: BatchWorktreeRepo[] }
+    | { type: "openBatchWorktrees"; id: number; repos: BatchWorktreeRepo[]; selectedRoots?: string[] }
     | { type: "batchWorktreeResult"; result: BatchWorktreeResult }
     | { type: "openWorktreeDialog"; payload: OpenWorktreeDialogPayload }
     | { type: "worktreeLocationSelected"; location: string }

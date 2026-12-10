@@ -3,11 +3,15 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it, vi } from "vitest";
-import { worktreeChatSummaries } from "../../src/services/codexWorktree";
+import { resumeWorktreeGroupInCodex, startWorktreeCodexChat, worktreeChatSummaries } from "../../src/services/codexWorktree";
+import { worktreeGroupsFor, worktreeMarker } from "../../src/services/worktreeGroups";
+import { GitExecutor } from "../../src/git/executor";
 
-const rpc = vi.hoisted(() => ({ list: vi.fn(), request: vi.fn() }));
+const rpc = vi.hoisted(() => ({ list: vi.fn(), request: vi.fn(), open: vi.fn(), choose: vi.fn(), info: vi.fn() }));
 vi.mock("vscode", () => ({
-    env: {}, workspace: { isTrusted: true, getConfiguration: () => ({ get: () => undefined }) },
+    env: { openExternal: rpc.open }, Uri: { parse: (uri: string) => uri },
+    window: { showQuickPick: rpc.choose, showInformationMessage: rpc.info },
+    workspace: { isTrusted: true, getConfiguration: () => ({ get: () => undefined }) },
 }));
 vi.mock("../../src/services/codexAppServer", async (importOriginal) => ({
     ...await importOriginal<typeof import("../../src/services/codexAppServer")>(),
@@ -62,5 +66,54 @@ it("only counts chats created for the current checkout after a worktree path is 
         });
     } finally {
         await rm(root, { force: true, recursive: true });
+    }
+});
+
+it("starts a new group chat in the requested member and resumes the existing group from either row", async () => {
+    const storage = await realpath(await mkdtemp(path.join(tmpdir(), "intelligit-group-chat-")));
+    const roots = ["client", "server"].map(name => path.join(storage, name));
+    const [client, server] = roots;
+    const projectId = "project";
+    const id = "01900000-0000-7000-8000-000000000010";
+    const singleId = "01900000-0000-7000-8000-000000000011";
+    const otherGroupId = "01900000-0000-7000-8000-000000000012";
+    const run = vi.spyOn(GitExecutor.prototype, "run").mockResolvedValue(roots.map(root => `worktree ${root}\0bare\0\0`).join(""));
+    try {
+        const members = [];
+        for (const root of roots) {
+            await mkdir(root);
+            await writeFile(path.join(root, ".git"), "gitdir: fixture");
+            members.push({ name: path.basename(root), path: root, marker: await worktreeMarker(root) });
+        }
+        const groupDir = path.join(storage, "workspaces", "batch-fixture");
+        await mkdir(groupDir, { recursive: true });
+        await writeFile(path.join(groupDir, "members.json"), JSON.stringify({ folders: members }));
+        const fixtureChat = async (threadId: string, cwd: string, workspaceRoots: string[], updatedAt: number) => {
+            const file = path.join(storage, threadId + ".jsonl");
+            await writeFile(file, JSON.stringify({ type: "session_meta", payload: { id: threadId, cwd, runtime_workspace_roots: workspaceRoots } }) + "\n");
+            return { id: threadId, path: file, cwd, projectId, createdAt: Math.ceil(Date.now() / 1000), updatedAt };
+        };
+        const thread = await fixtureChat(id, server, roots, 1);
+        const single = await fixtureChat(singleId, client, [client], 3);
+        const otherGroup = await fixtureChat(otherGroupId, server, [...roots, path.join(storage, "other")], 4);
+        rpc.list.mockImplementation(async (method, { cwd } = {}) => method === "project/list"
+            ? [{ id: projectId, roots: roots.map(root => ({ path: root })) }]
+            : cwd === server ? [otherGroup, thread] : [single]);
+        rpc.request.mockImplementation(async (method) => method === "thread/start"
+            ? { thread, runtimeWorkspaceRoots: roots } : {});
+        rpc.open.mockResolvedValue(true);
+        expect(await startWorktreeCodexChat(storage, roots, server)).toBe(id);
+        expect(rpc.request).toHaveBeenCalledWith("thread/start", { projectId, cwd: server, runtimeWorkspaceRoots: roots });
+
+        const batches = await worktreeGroupsFor(storage, roots);
+        for (const root of roots) {
+            rpc.open.mockClear();
+            await resumeWorktreeGroupInCodex(storage, batches[root][0]);
+            expect(rpc.open.mock.calls).toEqual([["codex://threads/" + id]]);
+        }
+        expect(rpc.choose).not.toHaveBeenCalled();
+    } finally {
+        run.mockRestore();
+        await rm(storage, { recursive: true, force: true });
     }
 });

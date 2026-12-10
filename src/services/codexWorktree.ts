@@ -1,10 +1,12 @@
 import * as vscode from "vscode";
+import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { createInterface } from "node:readline";
 import * as path from "node:path";
 import { GitExecutor } from "../git/executor";
 import { captureCodexReview, chooseReviewChat, openCodexReview, reviewPromptQuery } from "./codexReview";
-import { worktreeMarker } from "./worktreeGroups";
+import { worktreeGroupsFor, worktreeMarker, type WorktreeGroup } from "./worktreeGroups";
 import { parseWorktreeListPorcelain } from "./worktreeService";
 import { checkCodexCapabilities, CodexAppServer, CodexProject, CodexThread, isThreadId, resolveCodexCli } from "./codexAppServer";
 import type { CodexResumeTarget, WorktreeChatSummary } from "../webviews/react/commitGraphTypes";
@@ -154,9 +156,13 @@ export async function worktreeChatSummaries(storage: string, paths: string[]): P
 
 async function createProjectChat(server: CodexAppServer, cwd: string, drafts: string, groupRoots?: string[]): Promise<CodexThread | undefined> {
     const identity = await linkedWorktreeIdentity(cwd);
+    const groupMarkers = groupRoots && await Promise.all(groupRoots.map(worktreeMarker));
     const project = await selectProject(server, cwd, groupRoots);
     if (!project) return undefined;
     if ((await linkedWorktreeIdentity(cwd))?.marker !== identity?.marker) throw new Error("The selected worktree changed.");
+    if (groupRoots && groupMarkers && (await Promise.all(groupRoots.map(worktreeMarker))).some((marker, index) => marker !== groupMarkers[index])) {
+        throw new Error("A worktree in the group changed. Reopen Worktrees and try again.");
+    }
     const scopedDrafts = identity ? identityDrafts(drafts, identity.marker) : drafts;
     await mkdir(scopedDrafts, { recursive: true });
     const { thread, runtimeWorkspaceRoots } = await server.request<{ thread: CodexThread; runtimeWorkspaceRoots?: string[] }>("thread/start", {
@@ -176,18 +182,86 @@ async function createProjectChat(server: CodexAppServer, cwd: string, drafts: st
     return thread;
 }
 
-export async function openWorktreeGroupInCodex(storage: string, paths: string[]): Promise<string | undefined> {
+export async function startWorktreeCodexChat(storage: string, paths: string[], primary: string): Promise<string | undefined> {
     if (!vscode.workspace.isTrusted || vscode.env.remoteName) throw new Error("Choose a trusted local workspace.");
     const roots = await Promise.all(paths.map(location => realpath(location)));
-    if (roots.length < 2 || new Set(roots.map(pathKey)).size !== roots.length) throw new Error("Choose a batch with at least two distinct worktrees.");
-    const server = await connectCodex(true);
+    const cwd = await realpath(primary);
+    const rootKeys = new Set(roots.map(pathKey));
+    if (!rootKeys.has(pathKey(cwd)) || rootKeys.size !== roots.length) {
+        throw new Error("Choose distinct worktrees and a primary directory in the group.");
+    }
+    const groupRoots = roots.length > 1 ? roots : undefined;
+    const server = await connectCodex(!!groupRoots);
     try {
-        const thread = await createProjectChat(server, roots[0], draftDirectory(storage, roots[0]), roots);
-        if (!thread) return;
-        if (!await vscode.env.openExternal(vscode.Uri.parse("codex://threads/" + thread.id))) {
-            throw new Error("Could not open Codex desktop. Resume the chat from " + roots[0] + ".");
+        return (await createProjectChat(server, cwd, draftDirectory(storage, cwd), groupRoots))?.id;
+    } finally {
+        server.close();
+    }
+}
+
+export async function openCodexChat(id: string): Promise<void> {
+    if (!isThreadId(id) || !await vscode.env.openExternal(vscode.Uri.parse("codex://threads/" + id))) {
+        throw new Error("Could not open Codex desktop. Open it and try again.");
+    }
+}
+
+async function matchesWorktreeGroup(thread: CodexThread, roots: Set<string>): Promise<boolean> {
+    if (!thread.path || !path.isAbsolute(thread.path)) return false;
+    const info = await lstat(thread.path).catch(() => undefined);
+    if (!info?.isFile()) return false;
+    // The chat API lists its cwd but does not return runtime workspace roots on read.
+    // Codex records the original roots in the first rollout line, including older group chats.
+    const stream = createReadStream(thread.path, { encoding: "utf8", end: 1024 * 1024 - 1 });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+        for await (const line of lines) {
+            const { type, payload } = JSON.parse(line);
+            const savedRoots = payload?.runtime_workspace_roots;
+            return type === "session_meta" && payload.id === thread.id && Array.isArray(savedRoots) &&
+                savedRoots.every(root => typeof root === "string" && path.isAbsolute(root)) &&
+                new Set(savedRoots.map(pathKey)).size === roots.size &&
+                savedRoots.every(root => roots.has(pathKey(root)));
         }
-        return thread.id;
+        return false;
+    } catch {
+        return false;
+    } finally {
+        lines.close();
+        stream.destroy();
+    }
+}
+
+export async function resumeWorktreeGroupInCodex(storage: string, group: WorktreeGroup): Promise<void> {
+    if (!vscode.workspace.isTrusted || vscode.env.remoteName) throw new Error("Choose a trusted local workspace.");
+    const roots = await Promise.all(group.roots.map(location => realpath(location)));
+    const keys = new Set(roots.map(pathKey));
+    const server = await connectCodex();
+    try {
+        const matches: CodexThread[] = [];
+        for (const cwd of roots) {
+            const chats = await chatsForWorktree(server, cwd, draftDirectory(storage, cwd));
+            for (const chat of chats) if (await matchesWorktreeGroup(chat, keys)) matches.push(chat);
+        }
+        matches.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+        if (!matches.length) {
+            void vscode.window.showInformationMessage("No Codex chats for this worktree group.");
+            return;
+        }
+        const chosen = matches.length === 1 ? matches[0] : (await vscode.window.showQuickPick(matches.map(chat => ({
+            label: chatTitle(chat),
+            description: path.basename(chat.cwd),
+            detail: new Date(chat.updatedAt * 1000).toLocaleString(),
+            chat,
+        })), { title: "Resume group in Codex · " + group.names.join(" + ") }))?.chat;
+        if (!chosen) return;
+        const available = await worktreeGroupsFor(storage, [group.roots[0]]);
+        if (!available[group.roots[0]]?.some(entry => entry.id === group.id)) {
+            throw new Error("The worktree group changed. Reopen Worktrees and try again.");
+        }
+        const latest = (await chatsForWorktree(server, chosen.cwd, draftDirectory(storage, chosen.cwd)))
+            .find(chat => chat.id === chosen.id);
+        if (!latest || !await matchesWorktreeGroup(latest, keys)) throw new Error("This chat is no longer available in the worktree group.");
+        await openCodexChat(latest.id);
     } finally {
         server.close();
     }

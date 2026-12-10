@@ -210,17 +210,27 @@ export function WorktreesDialog({
 
     const rowGroups = rowMenu ? groups[rowMenu.item.worktree.path] ?? [] : [];
     const menuItems = MENU_ITEMS.flatMap(item => {
-        if (!rowMenu || item.action !== "openInCodex" || !rowGroups.length) return [item];
-        return [
-            { ...item, label: "Open this Worktree in Codex · " + rowMenu.item.repositoryName },
+        if (!rowMenu || !rowGroups.length) return [item];
+        const repository = rowMenu.item.repositoryName;
+        if (item.action === "openInCodex") return [
+            { ...item, label: "Open this Worktree in Codex · " + repository },
             ...rowGroups.map(group => ({
                 action: "group:" + group.id,
-                label: "Open group in Codex (" + group.names.length + ") · " + group.names.join(" + "),
+                label: `Open group in Codex (${group.names.length}) · ${group.names.join(" + ")} · Start in ${repository}`,
             })),
         ];
+        if (item.action === "resumeCodex") return [item, ...rowGroups.map(group => ({
+            action: "resume-group:" + group.id,
+            label: "Resume group in Codex · " + group.names.join(" + "),
+        }))];
+        return [item];
     });
     const handleMenuAction = (action: string): void => {
         if (!rowMenu) return;
+        if (action.startsWith("resume-group:")) {
+            openRow(rowMenu.item, { codexAction: "resumeGroupInCodex", groupId: action.slice("resume-group:".length) });
+            return;
+        }
         if (action.startsWith("group:")) {
             openRow(rowMenu.item, { codexAction: "openGroupInCodex", groupId: action.slice(6) });
             return;
@@ -246,6 +256,7 @@ export function WorktreesDialog({
         <div ref={backdropRef} style={BACKDROP_STYLE} role="presentation" onMouseDown={onClose}>
             <section
                 aria-label="Worktrees"
+                className="intelligit-menu-surface"
                 onMouseDown={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
                     if (event.key === "Escape" && !confirmItem && !rowMenu) {
@@ -305,7 +316,7 @@ export function WorktreesDialog({
                                 onClick={() => onCreate(createRepoRoot)}
                                 style={NEW_BUTTON_STYLE}
                             >
-                                New Worktree...
+                                {createRepoRoot ? "New Worktree..." : "New Worktrees..."}
                             </button>
                         )}
                         <button type="button" onClick={onClose} style={CLOSE_BUTTON_STYLE}>
@@ -314,7 +325,8 @@ export function WorktreesDialog({
                     </div>
                 </div>
 
-                <div ref={listRef} role="grid" aria-label="Worktree list" style={LIST_STYLE} onKeyDown={handleListKeyDown}>
+                <div ref={listRef} className="intelligit-compact-scrollbar" role="grid" aria-label="Worktree list"
+                    style={LIST_STYLE} onKeyDown={handleListKeyDown}>
                     {visibleItems.length === 0 ? (
                         <div style={EMPTY_STYLE}>{query.trim() ? "No matching worktrees." : "No worktrees found."}</div>
                     ) : (
@@ -450,54 +462,54 @@ export function WorktreesDialog({
                         onClose={() => setRowMenu(null)}
                     />
                 )}
-
-                {confirmItem && (
-                    <div style={CONFIRM_BACKDROP_STYLE} role="presentation">
-                        <div style={CONFIRM_STYLE} role="alertdialog" aria-label="Delete Worktree">
-                            <div style={CONFIRM_TITLE_STYLE}>Delete Worktree</div>
-                            <div style={CONFIRM_TEXT_STYLE}>
-                                Delete worktree at
-                                <br />
-                                `{confirmItem.worktree.path}`?
-                            </div>
-                            <div style={CONFIRM_BUTTON_ROW_STYLE}>
-                                <button
-                                    type="button"
-                                    onClick={() => setConfirmItem(null)}
-                                    disabled={pendingDeleteKey === getWorktreeKey(confirmItem)}
-                                    style={SECONDARY_BUTTON_STYLE}
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setPendingDeleteKey(getWorktreeKey(confirmItem));
-                                        setErrorMessage(null);
-                                        onDelete(
-                                            confirmItem.repoRoot,
-                                            confirmItem.worktree.path,
-                                            confirmItem.worktree.marker,
-                                        );
-                                    }}
-                                    disabled={pendingDeleteKey === getWorktreeKey(confirmItem)}
-                                    style={{
-                                        ...PRIMARY_BUTTON_STYLE,
-                                        opacity:
-                                            pendingDeleteKey === getWorktreeKey(confirmItem)
-                                                ? 0.65
-                                                : 1,
-                                    }}
-                                >
-                                    {pendingDeleteKey === getWorktreeKey(confirmItem)
-                                        ? "Deleting..."
-                                        : "Delete Worktree"}
-                                </button>
-                            </div>
+            </section>
+            {confirmItem && (
+                <div style={CONFIRM_BACKDROP_STYLE} role="presentation" onMouseDown={(event) => event.stopPropagation()}>
+                    <div className="intelligit-menu-surface intelligit-compact-scrollbar"
+                        style={CONFIRM_STYLE} role="alertdialog" aria-label="Delete Worktree">
+                        <div style={CONFIRM_TITLE_STYLE}>Delete Worktree</div>
+                        <div style={CONFIRM_TEXT_STYLE}>
+                            Delete worktree at
+                            <br />
+                            `{confirmItem.worktree.path}`?
+                        </div>
+                        <div style={CONFIRM_BUTTON_ROW_STYLE}>
+                            <button
+                                type="button"
+                                onClick={() => setConfirmItem(null)}
+                                disabled={pendingDeleteKey === getWorktreeKey(confirmItem)}
+                                style={SECONDARY_BUTTON_STYLE}
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setPendingDeleteKey(getWorktreeKey(confirmItem));
+                                    setErrorMessage(null);
+                                    onDelete(
+                                        confirmItem.repoRoot,
+                                        confirmItem.worktree.path,
+                                        confirmItem.worktree.marker,
+                                    );
+                                }}
+                                disabled={pendingDeleteKey === getWorktreeKey(confirmItem)}
+                                style={{
+                                    ...PRIMARY_BUTTON_STYLE,
+                                    opacity:
+                                        pendingDeleteKey === getWorktreeKey(confirmItem)
+                                            ? 0.65
+                                            : 1,
+                                }}
+                            >
+                                {pendingDeleteKey === getWorktreeKey(confirmItem)
+                                    ? "Deleting..."
+                                    : "Delete Worktree"}
+                            </button>
                         </div>
                     </div>
-                )}
-            </section>
+                </div>
+            )}
         </div>,
         document.body,
     );
@@ -529,7 +541,6 @@ const BACKDROP_STYLE: React.CSSProperties = {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    background: "rgba(0, 0, 0, 0.28)",
     fontFamily: SYSTEM_FONT_STACK,
 };
 
@@ -540,11 +551,6 @@ const DIALOG_STYLE: React.CSSProperties = {
     flexDirection: "column",
     position: "relative",
     overflow: "hidden",
-    background: "var(--vscode-editorWidget-background, #2b2d30)",
-    color: "var(--vscode-foreground, #d7d7d7)",
-    border: "1px solid var(--vscode-editorWidget-border, rgba(255,255,255,0.14))",
-    borderRadius: 10,
-    boxShadow: "0 24px 72px rgba(0,0,0,0.54), 0 2px 8px rgba(0,0,0,0.36)",
 };
 
 const HEADER_STYLE: React.CSSProperties = {
@@ -738,17 +744,13 @@ const CONFIRM_BACKDROP_STYLE: React.CSSProperties = {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    background: "rgba(0,0,0,0.32)",
 };
 
 const CONFIRM_STYLE: React.CSSProperties = {
     width: "min(420px, calc(100% - 40px))",
-    background: "var(--vscode-editorWidget-background, #2b2d30)",
-    color: "var(--vscode-foreground, #d7d7d7)",
-    border: "1px solid var(--vscode-editorWidget-border, rgba(255,255,255,0.14))",
-    borderRadius: 10,
+    maxHeight: "calc(100% - 24px)",
+    overflowY: "auto",
     padding: "20px 24px 18px",
-    boxShadow: "0 18px 42px rgba(0,0,0,0.48)",
 };
 
 const CONFIRM_TITLE_STYLE: React.CSSProperties = {
@@ -760,10 +762,12 @@ const CONFIRM_TITLE_STYLE: React.CSSProperties = {
 const CONFIRM_TEXT_STYLE: React.CSSProperties = {
     fontSize: 14,
     lineHeight: "20px",
+    overflowWrap: "anywhere",
 };
 
 const CONFIRM_BUTTON_ROW_STYLE: React.CSSProperties = {
     display: "flex",
+    flexWrap: "wrap",
     justifyContent: "flex-end",
     gap: 12,
     marginTop: 22,

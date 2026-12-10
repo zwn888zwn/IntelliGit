@@ -14,8 +14,8 @@ export function EditHistoryDialog({ prompt, finish }: {
     const disabled = !message.trim() || (!squash && message === prompt.message);
     return (
         <Modal isOpen onClose={() => finish()} initialFocusRef={input} isCentered motionPreset="none" scrollBehavior="inside">
-            <ModalOverlay />
-            <ModalContent maxH="calc(100vh - 12px)" maxW="min(540px, 96vw)" my="6px" bg="var(--vscode-editor-background)" color="var(--vscode-editor-foreground)">
+            <ModalOverlay bg="transparent" />
+            <ModalContent className="intelligit-menu-surface" maxH="calc(100vh - 12px)" maxW="min(540px, 96vw)" my="6px">
                 <ModalHeader py={1} fontSize="sm">{title}</ModalHeader>
                 <ModalBody fontSize="sm" px={4}>
                     <Box mb={1}>{prompt.repository} / {prompt.branch.replace(/^refs\/heads\//, "")} · {count} local {count === 1 ? "commit" : "commits"}</Box>

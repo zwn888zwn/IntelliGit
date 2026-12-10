@@ -2009,15 +2009,19 @@ describe("extension integration", () => {
         expect(repos[0].branches).toContainEqual(expect.objectContaining({ name: "main", isCurrent: true }));
     });
 
-    it.each([false, true])("retries a partial worktree batch only when its previous checkout still matches (%s)", async replaced => {
+    it.each(["workspace", "replaced", "codex"])("retries a partial worktree batch safely (%s)", async mode => {
         const { activate } = await import("../../src/extension");
         const { RepositoryContextService } = await import("../../src/services/RepositoryContextService");
         const { GitExecutor } = await vi.importActual<typeof import("../../src/git/executor")>("../../src/git/executor");
         const { GitOps } = await vi.importActual<typeof import("../../src/git/operations")>("../../src/git/operations");
         const parent = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-batch-")));
         const storage = path.join(parent, "storage");
+        const state = new Map<string, unknown>();
         try {
-            await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, globalStorageUri: { fsPath: storage }, subscriptions: [] } as never);
+            await activate({
+                extensionUri: { fsPath: "/ext", path: "/ext" }, globalStorageUri: { fsPath: storage }, subscriptions: [],
+                globalState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { state.set(key, value); } },
+            } as never);
             const repos = [];
             for (const [name, base] of [["client", "main"], ["server", "develop"]]) {
                 const root = path.join(parent, name);
@@ -2053,12 +2057,52 @@ describe("extension integration", () => {
                 expect(partial.errors[server.root]).toBeTruthy();
                 await fs.unlink(lock);
 
-                if (replaced) {
+                if (mode === "replaced") {
                     await client.executor.run(["worktree", "remove", clientPath]);
                     await client.executor.run(["worktree", "add", clientPath, branch]);
                 }
+                if (mode === "codex") {
+                    const codex = await import("../../src/services/codexWorktree");
+                    const threadId = "01900000-0000-7000-8000-000000000010";
+                    const start = vi.spyOn(codex, "startWorktreeCodexChat").mockResolvedValue(threadId);
+                    const open = vi.spyOn(codex, "openCodexChat").mockRejectedValueOnce(new Error("Codex unavailable"))
+                        .mockResolvedValue(undefined);
+                    const fallback = executeCommandFallback.getMockImplementation();
+                    let workspaceAttempts = 0;
+                    executeCommandFallback.mockImplementation(async (...args: unknown[]) => {
+                        if (args[0] === "vscode.openFolder" && ++workspaceAttempts === 1) throw new Error("VS Code window unavailable");
+                        return fallback?.();
+                    });
+                    try {
+                        await view.batchWorktrees.fireAsync({ id, branch, targets: [targets[1]], destination: "codex" });
+                        const created = { [client.root]: clientPath, [server.root]: serverPath };
+                        expect(view.setBatchWorktreeResult.mock.lastCall![0]).toMatchObject({ created, message: "VS Code window unavailable" });
+                        expect(start).not.toHaveBeenCalled();
+                        await view.batchWorktrees.fireAsync({ id, branch, targets: [], destination: "codex" });
+                        expect(view.setBatchWorktreeResult.mock.lastCall![0]).toMatchObject({ created, message: "Codex unavailable" });
+                        expect(start.mock.calls).toEqual([[storage, [clientPath, serverPath], clientPath]]);
+                        const openWorkspaceIndex = executeCommandFallback.mock.calls.findLastIndex(([cmd]) => cmd === "vscode.openFolder");
+                        const [, workspaceUri, forceNewWindow] = executeCommandFallback.mock.calls[openWorkspaceIndex];
+                        expect(forceNewWindow).toBe(true);
+                        expect(executeCommandFallback.mock.invocationCallOrder[openWorkspaceIndex]).toBeLessThan(start.mock.invocationCallOrder[0]);
+                        expect(JSON.parse(await fs.readFile(workspaceUri.fsPath, "utf8")).folders)
+                            .toEqual([{ name: "client", path: clientPath }, { name: "server", path: serverPath }]);
+                        await view.batchWorktrees.fireAsync({ id, branch, targets: [], destination: "codex" });
+                        expect(view.setBatchWorktreeResult.mock.lastCall![0]).toMatchObject({ opened: true, created, errors: {} });
+                        expect(start).toHaveBeenCalledTimes(1);
+                        expect(open.mock.calls).toEqual([[threadId], [threadId]]);
+                        expect(workspaceAttempts).toBe(2);
+                        await view.emitBranchPopupAction({ action: "newWorktree", allRepositories: true });
+                        expect(view.openBatchWorktrees.mock.lastCall![2]).toEqual([client.root, server.root]);
+                    } finally {
+                        executeCommandFallback.mockImplementation(fallback ?? (async () => undefined));
+                        start.mockRestore();
+                        open.mockRestore();
+                    }
+                    return;
+                }
                 await view.batchWorktrees.fireAsync({ id, branch, targets: [targets[1]] });
-                if (replaced) {
+                if (mode === "replaced") {
                     expect(view.setBatchWorktreeResult.mock.lastCall![0].message).toContain("A worktree from this batch changed");
                     await expect(fs.stat(serverPath)).rejects.toMatchObject({ code: "ENOENT" });
                     expect(executeCommandFallback).not.toHaveBeenCalledWith("vscode.openFolder", expect.anything(), true);
@@ -2069,9 +2113,11 @@ describe("extension integration", () => {
                 });
                 const opens = executeCommandFallback.mock.calls.filter(([cmd]) => cmd === "vscode.openFolder");
                 expect(opens).toHaveLength(1);
-                expect(JSON.parse(await fs.readFile(opens[0][1].fsPath, "utf8")).folders.map((f: { path: string }) => f.path))
+                const workspacePath: string = opens[0][1].fsPath;
+                const generatedWorkspace = await fs.readFile(workspacePath, "utf8");
+                expect(JSON.parse(generatedWorkspace).folders.map((f: { path: string }) => f.path))
                     .toEqual([clientPath, serverPath]);
-                const { worktreeGroupsFor } = await import("../../src/services/worktreeGroups");
+                const { worktreeGroupsFor, worktreeMarker } = await import("../../src/services/worktreeGroups");
                 const shared = await worktreeGroupsFor(storage, [clientPath, serverPath, client.root]);
                 expect(shared[clientPath][0]).toEqual(shared[serverPath][0]);
                 expect(shared[serverPath][0].roots).toEqual([clientPath, serverPath]);
@@ -2080,12 +2126,19 @@ describe("extension integration", () => {
                     expect((await new GitExecutor(target).run(["branch", "--show-current"])).trim()).toBe(branch);
                 }
                 // Editing the VS Code workspace does not change which repositories a group chat can access.
-                await fs.writeFile(opens[0][1].fsPath, JSON.stringify({ folders: [{ name: "client", path: client.root }] }));
+                await fs.writeFile(workspacePath, JSON.stringify({ folders: [{ name: "client", path: client.root }] }));
                 expect((await worktreeGroupsFor(storage, [serverPath]))[serverPath][0].roots).toEqual([clientPath, serverPath]);
-                await server.executor.run(["worktree", "remove", serverPath]);
+                await fs.writeFile(workspacePath, generatedWorkspace);
+                await view.emitDeleteWorktree({ repoRoot: server.root, path: serverPath, marker: await worktreeMarker(serverPath) });
+                expect(view.setWorktreeDeleteResult.mock.lastCall![0]).toMatchObject({ success: true, path: serverPath });
+                expect(JSON.parse(await fs.readFile(workspacePath, "utf8")).folders).toEqual([{ name: "client", path: clientPath }]);
                 expect(await worktreeGroupsFor(storage, [clientPath])).toEqual({});
                 await server.executor.run(["worktree", "add", serverPath, branch]);
                 expect(await worktreeGroupsFor(storage, [clientPath])).toEqual({});
+                await view.emitDeleteWorktree({ repoRoot: client.root, path: clientPath, marker: await worktreeMarker(clientPath) });
+                expect(view.setWorktreeDeleteResult.mock.lastCall![0]).toMatchObject({ success: true, path: clientPath });
+                await expect(fs.stat(path.dirname(workspacePath))).rejects.toMatchObject({ code: "ENOENT" });
+                expect((await new GitExecutor(serverPath).run(["branch", "--show-current"])).trim()).toBe(branch);
             } finally { repoList.mockRestore(); }
         } finally { await fs.rm(parent, { recursive: true, force: true }); }
     });

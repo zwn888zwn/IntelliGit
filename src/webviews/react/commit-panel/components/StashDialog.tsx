@@ -48,15 +48,8 @@ export function StashDialog({
     const canCreate = repoRoot.trim().length > 0;
     return (
         <Modal isOpen={isOpen} onClose={onCancel} size="xs" isCentered motionPreset="none">
-            <ModalOverlay bg="rgba(0, 0, 0, 0.38)" />
-            <ModalContent
-                mx="10px"
-                bg="var(--vscode-sideBar-background, var(--vscode-editor-background))"
-                color="var(--vscode-foreground)"
-                border="1px solid var(--vscode-panel-border)"
-                borderRadius="6px"
-                boxShadow="0 8px 30px rgba(0,0,0,0.35)"
-            >
+            <ModalOverlay bg="transparent" />
+            <ModalContent mx="10px" className="intelligit-menu-surface">
                 <ModalHeader fontSize="13px" fontWeight={600} py="10px" pr="34px">
                     Create Stash
                 </ModalHeader>

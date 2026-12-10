@@ -87,8 +87,8 @@ import {
 } from "./services/worktreeService";
 import type { BatchWorktreeRequest, BatchWorktreeResult, CreateWorktreePayload, WorktreePathPayload } from "./webviews/react/commitGraphTypes";
 
-import { worktreeGroupsFor, worktreeMarker } from "./services/worktreeGroups";
-import { openWorktreeGroupInCodex, registerCodexWorktree, worktreeChatSummaries } from "./services/codexWorktree";
+import { cleanupBatchWorkspaces, worktreeGroupsFor, worktreeMarker } from "./services/worktreeGroups";
+import { openCodexChat, registerCodexWorktree, resumeWorktreeGroupInCodex, startWorktreeCodexChat, worktreeChatSummaries } from "./services/codexWorktree";
 import { registerSsh } from "./views/SshView";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -950,7 +950,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }));
     }
     let batchSequence = 0;
-    let batch: { id: number; created: Map<string, { path: string; marker: string | null }>; branch?: string; workspace?: string; busy: boolean } | undefined;
+    let batch: {
+        id: number;
+        selectionKey: string;
+        primaryRepository?: string;
+        created: Map<string, { path: string; marker: string | null }>;
+        branch?: string;
+        workspace?: string;
+        openedWorkspace?: string;
+        chatId?: string;
+        busy: boolean;
+    } | undefined;
     context.subscriptions.push(commitGraph.onBatchWorktrees(handleBatchWorktrees));
     context.subscriptions.push(commitGraph.onCreateWorktree(handleCreateWorktreeRequest));
     context.subscriptions.push(commitGraph.onOpenWorktree(handleOpenWorktreeRequest));
@@ -1120,11 +1130,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (worktree.prunable || (payload.marker !== undefined && payload.marker !== worktree.marker)) {
                 throw new Error("The worktree changed. Reopen Worktrees and try again.");
             }
-            if (payload.codexAction === "openGroupInCodex") {
+            if (payload.codexAction === "openGroupInCodex" || payload.codexAction === "resumeGroupInCodex") {
                 const groups = await getWorktreeGroups([worktree.path]);
                 const group = groups[worktree.path]?.find(candidate => candidate.id === payload.groupId);
                 if (!group) throw new Error("This worktree group changed or a member was removed. Reopen Worktrees to refresh.");
-                await openWorktreeGroupInCodex(context.globalStorageUri.fsPath, group.roots);
+                const storage = context.globalStorageUri.fsPath;
+                if (payload.codexAction === "resumeGroupInCodex") {
+                    await resumeWorktreeGroupInCodex(storage, group);
+                } else {
+                    const id = await startWorktreeCodexChat(storage, group.roots, worktree.path);
+                    if (id) await openCodexChat(id);
+                }
                 return;
             }
             if (payload.codexAction === "openInCodex" || payload.codexAction === "resumeCodex") {
@@ -1230,6 +1246,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     );
                 }
             }
+            if (marker && context.globalStorageUri) {
+                await cleanupBatchWorkspaces(context.globalStorageUri.fsPath, worktree.path, marker).catch(error =>
+                    vscode.window.showWarningMessage(`Worktree deleted, but its batch workspace could not be updated: ${getErrorMessage(error)}`));
+            }
             commitGraph.setWorktreeDeleteResult({ success: true, path: worktree.path });
             if (cleanupWarning) vscode.window.showWarningMessage(cleanupWarning);
             else vscode.window.showInformationMessage(`Deleted worktree at ${worktree.path}.`);
@@ -1308,6 +1328,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     async function openBatchWorktreeDialog(): Promise<void> {
         if (batch?.busy) return;
         const id = ++batchSequence;
+        const primaryRepository = getCurrentRepository()?.root;
         const repos = await Promise.all(repositoryService.listRepositories().map(async repo => ({
             root: repo.root,
             name: repo.info.name,
@@ -1315,8 +1336,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             branches: await repo.gitOps.getBranches(),
         })));
         if (id !== batchSequence || batch?.busy) return;
-        batch = { id, created: new Map(), busy: false };
-        commitGraph.openBatchWorktrees(id, repos);
+        const selectionKey = "worktreeBatchSelection:" + JSON.stringify(repos.map(repo => repo.root).sort());
+        batch = { id, selectionKey, primaryRepository, created: new Map(), busy: false };
+        commitGraph.openBatchWorktrees(id, repos, context.globalState?.get<string[]>(selectionKey));
     }
 
     async function handleBatchWorktrees(request: BatchWorktreeRequest): Promise<void> {
@@ -1373,6 +1395,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     });
                     session.branch = name;
                     session.workspace = undefined;
+                    session.chatId = undefined;
                     for (const warning of added.warnings) void vscode.window.showWarningMessage(warning);
                 } catch (error) {
                     result.errors[plan.repository.root] = getErrorMessage(error);
@@ -1382,7 +1405,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (!session.created.size) throw new Error("Select at least one repository.");
 
             await verifyCreatedWorktrees();
-            // Give the shared workspace its own lifetime, independent of any member's delete action.
+            // Keep original membership separate from the editable VS Code workspace.
             if (!session.workspace) {
                 const storage = path.join(context.globalStorageUri.fsPath, "workspaces");
                 await fs.mkdir(storage, { recursive: true });
@@ -1391,12 +1414,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 const members = Array.from(session.created, ([root, target]) => ({ name: path.basename(root), ...target }));
                 const folders = members.map(({ name, path }) => ({ name, path }));
                 await fs.writeFile(file, JSON.stringify({ folders }, null, 2) + "\n", { flag: "wx" });
-                if (folders.length > 1) {
-                    await fs.writeFile(path.join(directory, "members.json"), JSON.stringify({ folders: members }), { flag: "wx" });
-                }
+                await fs.writeFile(path.join(directory, "members.json"), JSON.stringify({ folders: members }), { flag: "wx" });
                 session.workspace = file;
             }
-            await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(session.workspace), true);
+            await context.globalState?.update(session.selectionKey, Array.from(session.created.keys()))
+                .then(undefined, error => console.warn("IntelliGit could not remember worktree selection", error));
+            if (session.openedWorkspace !== session.workspace) {
+                await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(session.workspace), true);
+                session.openedWorkspace = session.workspace;
+            }
+            if (request.destination === "codex") {
+                await verifyCreatedWorktrees();
+                const paths = Array.from(session.created.values(), item => item.path);
+                const primary = (session.primaryRepository && session.created.get(session.primaryRepository)?.path) || paths[0];
+                session.chatId ??= await startWorktreeCodexChat(context.globalStorageUri.fsPath, paths, primary);
+                if (!session.chatId) return;
+                await verifyCreatedWorktrees();
+                await openCodexChat(session.chatId);
+            }
             result.opened = true;
             batch = undefined;
         } catch (error) {

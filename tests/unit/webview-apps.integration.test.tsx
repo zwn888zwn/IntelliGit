@@ -822,7 +822,7 @@ describe("CommitGraphApp integration", () => {
         ) as HTMLSelectElement;
         expect(repoSelect).toBeTruthy();
         const newWorktreeButton = Array.from(document.querySelectorAll("button")).find(
-            (button) => button.textContent?.trim() === "New Worktree...",
+            (button) => button.textContent?.trim() === "New Worktrees...",
         );
         expect(newWorktreeButton).toBeTruthy();
 
@@ -834,10 +834,17 @@ describe("CommitGraphApp integration", () => {
         await flush();
         expect(document.body.textContent).toContain("Open this Worktree in Codex · repo-b");
         const groupAction = Array.from(document.querySelectorAll('[role="menuitem"]')).find(el =>
-            el.textContent?.includes("Open group in Codex (2) · repo-a + repo-b"));
+            el.textContent?.includes("Open group in Codex (2) · repo-a + repo-b · Start in repo-b"));
         fireClick(groupAction as HTMLElement);
         expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openWorktree", payload: {
             repoRoot: "/repo-b", path: "/repo-b-feature", codexAction: "openGroupInCodex", groupId: "batch-id", resumeTarget: undefined,
+        } });
+        act(() => { linkedRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+        await flush();
+        fireClick(Array.from(document.querySelectorAll('[role="menuitem"]')).find(el =>
+            el.textContent?.includes("Resume group in Codex · repo-a + repo-b")) as HTMLElement);
+        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openWorktree", payload: {
+            repoRoot: "/repo-b", path: "/repo-b-feature", codexAction: "resumeGroupInCodex", groupId: "batch-id", resumeTarget: undefined,
         } });
 
         const closeButton = Array.from(document.querySelectorAll("button")).find(
@@ -858,22 +865,22 @@ describe("CommitGraphApp integration", () => {
             name, root: "/" + name, targetPrefix: "/" + name + "-",
             branches: [{ name: "main", isCurrent: true }, { name: "develop", isCurrent: false }],
         }));
-        send({ type: "openBatchWorktrees", id: 1, repos });
+        send({ type: "openBatchWorktrees", id: 1, repos, selectedRoots: ["/client", "/server"] });
         await flush();
         const dialog = document.querySelector('[role="dialog"]')!;
         const button = (label: string) => Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === label)!;
         fireInput(dialog.querySelector("input[placeholder]")!, "feat/drawing");
-        fireClick(dialog.querySelectorAll('input[type="checkbox"]')[2] as HTMLElement);
+        expect((dialog.querySelectorAll('input[type="checkbox"]')[2] as HTMLInputElement).checked).toBe(false);
         const server = dialog.querySelector('select[aria-label="server base branch"]') as HTMLSelectElement;
         act(() => { server.value = "develop"; server.dispatchEvent(new Event("change", { bubbles: true })); });
         const targets = [{ root: "/client", base: "main" }, { root: "/server", base: "develop" }];
-        fireClick(button("Create 2 worktrees"));
-        expect(api.postMessage).toHaveBeenCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets } });
+        fireClick(button("Create & Open in Codex"));
+        expect(api.postMessage).toHaveBeenCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets, destination: "codex" } });
         send({ type: "batchWorktreeResult", result: { id: 1, created: { "/client": "/client-feat-drawing" }, errors: { "/server": "locked" } } });
         await flush();
         expect(dialog.textContent).toContain("locked");
-        fireClick(button("Retry 1 worktree"));
-        expect(api.postMessage).toHaveBeenLastCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets: targets.slice(1) } });
+        fireClick(button("Retry & Open in Codex"));
+        expect(api.postMessage).toHaveBeenLastCalledWith({ type: "createBatchWorktrees", request: { id: 1, branch: "feat/drawing", targets: targets.slice(1), destination: "codex" } });
     });
 
     it("renders the new worktree dialog and submits a new-branch payload", async () => {

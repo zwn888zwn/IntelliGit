@@ -170,6 +170,7 @@ export function NewWorktreeDialog({
         <div style={BACKDROP_STYLE} role="presentation" onMouseDown={onClose}>
             <form
                 aria-label="New Worktree"
+                className="intelligit-menu-surface intelligit-compact-scrollbar"
                 onSubmit={submit}
                 onMouseDown={(event) => event.stopPropagation()}
                 style={DIALOG_STYLE}
@@ -462,7 +463,6 @@ const BACKDROP_STYLE: React.CSSProperties = {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    background: "rgba(0, 0, 0, 0.28)",
     fontFamily: SYSTEM_FONT_STACK,
 };
 
@@ -471,11 +471,6 @@ const DIALOG_STYLE: React.CSSProperties = {
     maxHeight: "calc(100vh - 32px)",
     boxSizing: "border-box",
     overflowY: "auto",
-    background: "var(--vscode-editorWidget-background, #2b2d30)",
-    color: "var(--vscode-foreground, #d7d7d7)",
-    border: "1px solid var(--vscode-editorWidget-border, rgba(255,255,255,0.14))",
-    borderRadius: 10,
-    boxShadow: "0 24px 72px rgba(0,0,0,0.54), 0 2px 8px rgba(0,0,0,0.36)",
     padding: "16px 20px 18px",
 };
 
