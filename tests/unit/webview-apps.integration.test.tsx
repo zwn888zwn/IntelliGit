@@ -1319,7 +1319,7 @@ describe("CommitGraphApp integration", () => {
         );
 
         const externalJumpArrow = document.querySelector(
-            'button[title="Load and jump to \'p1\'"]',
+            'button[aria-label="Load and jump to \'p1\'"]',
         );
         expect(externalJumpArrow).toBeTruthy();
         fireClick(externalJumpArrow);

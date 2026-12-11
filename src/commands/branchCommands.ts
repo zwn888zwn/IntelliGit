@@ -48,7 +48,9 @@ export async function checkoutBranchKeepingChanges(
     branches: Branch[],
     openConflictSession: BranchCommandDeps["openConflictSession"],
     refreshConflictUi: BranchCommandDeps["refreshConflictUi"],
-): Promise<{ name: string; keptStash?: string } | undefined> {
+): Promise<{ status: "switched"; name: string; keptStash?: string }
+    | { status: "conflicts"; name: string; keptStash: string }
+    | { status: "cancelled" }> {
     const { executor, gitOps, root } = repository;
     if (activeCheckouts.has(root)) throw new Error("A branch switch is already running in this worktree.");
     activeCheckouts.add(root);
@@ -60,26 +62,32 @@ export async function checkoutBranchKeepingChanges(
         const before = await readCheckoutHead(executor);
         const status = () => executor.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
         let blockedStatus: string;
+        let blockedPaths: string[];
         try {
             await git(args);
-            return { name };
+            return { status: "switched", name };
         } catch (error) {
             // Hooks, pending merges and branches in other worktrees are not an overwrite refusal.
             if (!/^(?:error: )?(?:Your local changes to the following files|The following untracked working tree files) would be overwritten by checkout:/im.test(getErrorMessage(error))) {
                 throw error;
             }
+            blockedPaths = getErrorMessage(error).split(/\r?\n/).filter(line => line.startsWith("\t")).map(line => line.slice(1));
             blockedStatus = await status();
             if (!blockedStatus || await readCheckoutHead(executor) !== before) throw error;
         }
 
         const keepInStash = "Stash and Switch";
         const restoreAfterSwitch = "Switch and Reapply Changes";
+        const source = await getCheckedOutBranchName(executor) ?? "Detached HEAD";
+        const paths = blockedPaths.slice(0, 8);
+        if (blockedPaths.length > paths.length) paths.push(`… and ${blockedPaths.length - paths.length} more`);
         const choice = await vscode.window.showWarningMessage(
-            `Switching to '${name}' would overwrite local changes.`,
-            { modal: true, detail: "Both options save staged, unstaged and untracked files to Stash before switching. You can leave them in Stash or reapply them on the destination branch." },
+            `${repository.info.name} · ${source} → ${name} would overwrite local changes.`,
+            { modal: true, detail: [root, paths.join("\n"),
+                "Both options stash all staged, unstaged and untracked changes in this worktree before switching."].filter(Boolean).join("\n\n") },
             keepInStash, restoreAfterSwitch,
         );
-        if (choice !== keepInStash && choice !== restoreAfterSwitch) return undefined;
+        if (choice !== keepInStash && choice !== restoreAfterSwitch) return { status: "cancelled" };
 
         if (await readCheckoutHead(executor) !== before || await status() !== blockedStatus) {
             throw new Error("The branch or working files changed while confirming. Try switching again.");
@@ -104,7 +112,7 @@ export async function checkoutBranchKeepingChanges(
             }
             throw new Error(`${getErrorMessage(error)}\nYour original changes are backed up in Stash as '${message}'.`);
         }
-        if (choice === keepInStash) return { name, keptStash: message };
+        if (choice === keepInStash) return { status: "switched", name, keptStash: message };
 
         try {
             if (await getCheckedOutBranchName(executor) !== name || await status()) {
@@ -121,14 +129,13 @@ export async function checkoutBranchKeepingChanges(
                 await git(["stash", "apply", "--no-index", backup.hash]);
                 // The working files merged but Git could not restore the original staging.
                 vscode.window.showWarningMessage(`Switched to ${name}. Changes were restored; their original staging is saved in Stash as '${message}'.`);
-                return { name };
+                return { status: "switched", name };
             }
         } catch (error) {
             if ((await gitOps.getConflictFilesDetailed()).length) {
                 await openConflictSession({ repository, sourceBranch: "Local changes", targetBranch: name });
                 await refreshConflictUi();
-                vscode.window.showWarningMessage(`Switched to ${name} with conflicts. The original changes are backed up in Stash as '${message}'.`);
-                return undefined;
+                return { status: "conflicts", name, keptStash: message };
             }
             throw new Error(`Switched to ${name}, but Git could not fully restore the local changes. Check Stash for '${message}'.\n${getErrorMessage(error)}`);
         }
@@ -137,7 +144,7 @@ export async function checkoutBranchKeepingChanges(
         } catch (error) {
             vscode.window.showWarningMessage(`Local changes restored. The backup '${message}' is still in Stash: ${getErrorMessage(error)}`);
         }
-        return { name };
+        return { status: "switched", name };
     } finally {
         activeCheckouts.delete(root);
     }
@@ -265,7 +272,10 @@ export function createBranchCommands(deps: BranchCommandDeps): BranchCommandEntr
                 try {
                     const checkedOut = await checkoutBranchKeepingChanges(repository, branch, branch.isRemote ? await gitOps.getBranches() : [],
                         openConflictSession, refreshConflictUi);
-                    if (checkedOut) vscode.window.showInformationMessage(checkedOut.keptStash
+                    if (checkedOut.status === "conflicts") {
+                        vscode.window.showWarningMessage(`Switched to ${checkedOut.name} with conflicts. The original changes are backed up in Stash as '${checkedOut.keptStash}'.`);
+                    }
+                    if (checkedOut.status === "switched") vscode.window.showInformationMessage(checkedOut.keptStash
                         ? `Checked out ${checkedOut.name}. Your changes are in Stash as '${checkedOut.keptStash}'.`
                         : `Checked out ${checkedOut.name}`);
                 } catch (err) {

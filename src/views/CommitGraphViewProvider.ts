@@ -560,6 +560,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     getHistoryRepositories(): RepositoryEntry[] {
         const selected = this.historyRoots;
         const repositories = this.getRepositories();
+        if (this.currentBranch) return repositories.filter(entry => entry.root === this.repository?.root);
         return selected ? repositories.filter(entry => selected.includes(entry.root)) : repositories;
     }
 

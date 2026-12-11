@@ -1047,7 +1047,7 @@ describe("low coverage components", () => {
                 }),
             );
         });
-        expect(onSelect).toHaveBeenCalledWith("a1b2c3d4");
+        expect(onSelect).toHaveBeenCalledWith("a1b2c3d4", expect.objectContaining({ type: "click" }));
         expect(onContextMenu).toHaveBeenCalled();
 
         act(() => {
@@ -1855,7 +1855,7 @@ describe("low coverage components", () => {
         act(() => {
             action.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         });
-        expect(onCommitAction).toHaveBeenCalledWith("copyRevision", "aa11bb22");
+        expect(onCommitAction).toHaveBeenCalledWith("copyRevision", "aa11bb22", undefined);
 
         const viewport = container.querySelector(
             '[data-testid="commit-list-viewport"]',

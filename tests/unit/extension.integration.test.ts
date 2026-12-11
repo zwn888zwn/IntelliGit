@@ -1900,6 +1900,54 @@ describe("extension integration", () => {
         );
     });
 
+    it("keeps file paths out of the Checkout Revision form", async () => {
+        const { activate } = await import("../../src/extension");
+        const { GitExecutor } = await vi.importActual<typeof import("../../src/git/executor")>("../../src/git/executor");
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "intelligit-revision-"));
+        const git = new GitExecutor(dir);
+        try {
+            await git.run(["init", "-b", "main"]);
+            await fs.writeFile(path.join(dir, "example.go"), "original");
+            await git.run(["add", "example.go"]);
+            await git.runWithStderr(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null",
+                "-c", "commit.gpgsign=false", "commit", "-m", "initial"]);
+            await fs.writeFile(path.join(dir, "example.go"), "my unstaged edit");
+            await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as never);
+            executorRun.mockImplementation(args => git.run(args));
+            showInputBox.mockResolvedValueOnce("example.go");
+            await latestCommitGraphProvider!.emitBranchPopupAction({ action: "checkoutRevision", root: "/repo-a" });
+            expect(await fs.readFile(path.join(dir, "example.go"), "utf8")).toBe("my unstaged edit");
+            expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Checkout failed"));
+        } finally {
+            executorRun.mockImplementation(defaultExecutorRunImpl);
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    it.each(["cancel", "failure", "conflicts"])("reports each repository when a batch checkout stops (%s)", async mode => {
+        const { activate } = await import("../../src/extension");
+        const commands = await import("../../src/commands/branchCommands");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as never);
+        const checkout = vi.spyOn(commands, "checkoutBranchKeepingChanges");
+        try {
+            if (mode === "cancel") checkout.mockResolvedValueOnce({ status: "cancelled" });
+            else {
+                checkout.mockResolvedValueOnce({ status: "switched", name: "main", keptStash: "backup" });
+                if (mode === "failure") checkout.mockRejectedValueOnce(new Error("branch is busy"));
+                else checkout.mockResolvedValueOnce({ status: "conflicts", name: "main", keptStash: "backup" });
+            }
+            await latestCommitGraphProvider!.emitBranchAction({ action: "checkout", branchName: "main", allRepositories: true });
+            if (mode === "cancel") {
+                expect(checkout).toHaveBeenCalledTimes(1);
+                expect(showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("repo-a: cancelled · repo-b: not attempted"));
+            } else if (mode === "failure") {
+                expect(showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("repo-a: switched (changes in Stash) · repo-b: failed\nbranch is busy"));
+            } else {
+                expect(showWarningMessage).toHaveBeenCalledWith(expect.stringContaining("repo-a: switched (changes in Stash) · repo-b: switched with conflicts"));
+            }
+        } finally { checkout.mockRestore(); }
+    });
+
     it("updates and pushes common local branches in all repositories", async () => {
         const { activate } = await import("../../src/extension");
         const context = {

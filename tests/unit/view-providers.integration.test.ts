@@ -1212,6 +1212,12 @@ describe("view providers integration", () => {
         await webview.send({ type: "chooseProjectFilter" });
         expect(lastCommitMessage().commits[0].repoRoot).toBe("/other");
         expect(gitOps.findCommitsByHashPrefix).not.toHaveBeenCalled();
+        expect(provider.getHistoryRepositories()).toEqual([entries[1]]);
+        provider.setBranches([{ name: "main", hash: "abc1234", isRemote: false, isCurrent: true, ahead: 0, behind: 0 }]);
+        await provider.filterByBranch("main");
+        expect(provider.getHistoryRepositories()).toEqual([entries[0]]);
+        await provider.filterByBranch(null);
+        expect(provider.getHistoryRepositories()).toEqual([entries[1]]);
         gitOps.getLog.mockClear();
         await webview.send({ type: "filterText", text: "" });
         await webview.send({ type: "loadMore" });

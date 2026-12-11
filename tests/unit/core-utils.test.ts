@@ -40,6 +40,7 @@ describe("core utilities", () => {
         expect(raw).toHaveBeenCalledWith([
             "-c",
             "core.quotepath=false",
+            "--no-optional-locks",
             "status",
             "--short",
         ]);

@@ -94,8 +94,8 @@ it.each([
     if (mode === "direct") {
         expect(prompt).not.toHaveBeenCalled();
     } else {
-        expect(prompt).toHaveBeenNthCalledWith(1, expect.stringContaining("would overwrite local changes"),
-            expect.objectContaining({ modal: true }), "Stash and Switch", "Switch and Reapply Changes");
+        expect(prompt).toHaveBeenNthCalledWith(1, expect.stringContaining("fixture · main → topic"),
+            expect.objectContaining({ modal: true, detail: expect.stringContaining(mode === "untracked collision" ? untracked : "shared.txt") }), "Stash and Switch", "Switch and Reapply Changes");
     }
     if (mode === "cancel" || mode === "target moved" || mode === "local status changed") {
         expect(git("branch", "--show-current")).toBe("main");

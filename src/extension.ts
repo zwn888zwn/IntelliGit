@@ -856,7 +856,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     const trimmed = revision?.trim();
                     if (!trimmed) return;
                     try {
-                        await targetRepository.executor.run(["checkout", trimmed]);
+                        if (!refName) {
+                            const branches = await targetRepository.gitOps.getBranches();
+                            const branch = branches.find(candidate => !candidate.isRemote && candidate.name === trimmed);
+                            if (branch) {
+                                await vscode.commands.executeCommand("intelligit.checkout", { branch, repoRoot: targetRepository.root });
+                                return;
+                            }
+                        }
+                        if (refName) {
+                            await targetRepository.executor.run(["switch", "--no-overwrite-ignore", "--detach", "--", `refs/tags/${refName}`]);
+                        } else {
+                            // A trailing path separator keeps checkout from interpreting the revision as a file.
+                            if (trimmed.startsWith("-") && trimmed !== "-") throw new Error("Enter a branch, tag, or commit.");
+                            await targetRepository.executor.run(["checkout", "--no-overwrite-ignore", trimmed, "--"]);
+                        }
                         vscode.window.showInformationMessage(`Checked out ${trimmed}`);
                         await vscode.commands.executeCommand("intelligit.refresh");
                     } catch (error) {
@@ -1563,40 +1577,54 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const repositories = repositoryService.listRepositories();
         const targets: Array<{ repository: (typeof repositories)[number]; branch: Branch; branches: Branch[] }> = [];
         for (const repository of repositories) {
-            const branches = await repository.gitOps.getBranches();
+            let branches: Branch[];
+            try {
+                branches = await repository.gitOps.getBranches();
+            } catch (error) {
+                vscode.window.showErrorMessage(`Batch checkout was not started. Could not read branches for ${repository.info.name}: ${getErrorMessage(error)}`);
+                return;
+            }
             const branch = branches.find(branch => branch.name === branchName);
             if (!branch) {
                 vscode.window.showErrorMessage(
-                    `Checkout failed: '${branchName}' does not exist in ${repository.info.name}.`,
+                    `Batch checkout was not started. '${branchName}' does not exist in ${repository.info.name}.`,
                 );
                 return;
             }
             targets.push({ repository, branch, branches });
         }
 
-        let switched = 0;
-        let stashed = 0;
+        const outcomes = targets.map(() => "not attempted");
+        let failure: string | undefined;
+        let conflicts = false;
         try {
-            const completed = await runWithNotificationProgress(`Checking out ${branchName} in all repositories...`, async () => {
-                for (const target of targets) {
-                    const result = await checkoutBranchKeepingChanges(target.repository, target.branch, target.branches,
-                        openConflictSession, () => refreshService.refreshConflictUi());
-                    if (!result) return false;
-                    switched++;
-                    if (result.keptStash) stashed++;
+            await runWithNotificationProgress(`Checking out ${branchName} in all repositories...`, async () => {
+                for (const [index, target] of targets.entries()) {
+                    try {
+                        const result = await checkoutBranchKeepingChanges(target.repository, target.branch, target.branches,
+                            openConflictSession, () => refreshService.refreshConflictUi());
+                        if (result.status === "cancelled") {
+                            outcomes[index] = "cancelled";
+                            break;
+                        }
+                        if (result.status === "conflicts") {
+                            outcomes[index] = "switched with conflicts (backup in Stash)";
+                            conflicts = true;
+                            break;
+                        }
+                        outcomes[index] = result.keptStash ? "switched (changes in Stash)" : "switched";
+                    } catch (error) {
+                        outcomes[index] = "failed";
+                        failure = getErrorMessage(error);
+                        break;
+                    }
                 }
-                return true;
             });
-            const stashNote = stashed ? ` Local changes are in Stash for ${stashed} ${stashed === 1 ? "repository" : "repositories"}.` : "";
-            if (completed) vscode.window.showInformationMessage(
-                `Checked out ${branchName} in ${targets.length} repositories.${stashNote}`,
-            );
-            else if (switched) vscode.window.showInformationMessage(
-                `Stopped the batch checkout after completing ${switched} of ${targets.length} repositories.${stashNote}`,
-            );
-        } catch (error) {
-            const message = getErrorMessage(error);
-            vscode.window.showErrorMessage(`Checkout failed: ${message}`);
+            const summary = targets.map(({ repository }, i) => `${repository.info.name}: ${outcomes[i]}`).join(" · ");
+            const message = `Checkout '${branchName}' — ${summary}`;
+            if (failure !== undefined) vscode.window.showErrorMessage(`${message}\n${failure}`);
+            else if (conflicts) vscode.window.showWarningMessage(message);
+            else vscode.window.showInformationMessage(message);
         } finally {
             await vscode.commands.executeCommand("intelligit.refresh");
         }
@@ -1762,7 +1790,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         try {
             await runWithNotificationProgress(`Checking out ${refName} in all repositories...`, async () => {
                 for (const repository of repositories) {
-                    await repository.executor.run(["checkout", refName]);
+                    await repository.executor.run(["switch", "--no-overwrite-ignore", "--detach", "--", `refs/tags/${refName}`]);
                 }
             });
             vscode.window.showInformationMessage(
