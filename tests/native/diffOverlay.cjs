@@ -119,6 +119,49 @@ exports.run = async () => {
             assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab.label, "a.go (HEAD ↔ Working Tree) · 1/2");
             await vscode.commands.executeCommand("workbench.action.closeModalEditor");
             await until(() => vscode.window.tabGroups.all.length === 1, "close checked-file preview");
+            await vscode.window.tabGroups.close(main.activeTab);
+            const caller = vscode.Uri.file(path.join(workspace, "a.go"));
+            const definition = vscode.Uri.file(path.join(workspace, "definition.go"));
+            await fs.writeFile(caller.fsPath, "package demo\n" + "\n".repeat(10) + "func register() { handleRequest() }\n");
+            await fs.writeFile(definition.fsPath, "package demo\n\nfunc handleRequest() {}\n");
+            const definitions = vscode.languages.registerDefinitionProvider({ scheme: "file" }, {
+                provideDefinition(document) {
+                    if (document.uri.toString() === caller.toString()) return new vscode.Location(definition, new vscode.Position(2, 6));
+                },
+            });
+            try {
+                await commitPanel.openWorkingFileDiff(checked[0], checked);
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === caller.toString(), "working diff focused");
+                const call = new vscode.Position(11, 21);
+                const editor = vscode.window.activeTextEditor;
+                const left = vscode.window.tabGroups.activeTabGroup.activeTab.input.original;
+                const baseline = (await vscode.workspace.openTextDocument(left)).getText();
+                editor.selection = new vscode.Selection(call, call);
+                await until(() => editor.selection.active.isEqual(call), "cursor on call");
+                assert.equal(editor.document.lineAt(call).text.slice(18, 31), "handleRequest");
+                await vscode.commands.executeCommand("editor.action.revealDefinition");
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === definition.toString(), "jump to definition");
+                await vscode.commands.executeCommand("workbench.action.navigateBack");
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === caller.toString() &&
+                    vscode.window.activeTextEditor.selection.active.isEqual(call), "Back returns to call site");
+                assert.equal((await vscode.workspace.openTextDocument(main.activeTab.input.original)).getText(), baseline);
+                assert.equal((await commitPanel.getDiffNavigationState(vscode.window.activeTextEditor)).totalFiles, 2);
+                await vscode.commands.executeCommand("workbench.action.navigateForward");
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === definition.toString(), "Forward returns to definition");
+                await vscode.window.tabGroups.close(main.tabs.filter(tab => tab.input instanceof vscode.TabInputTextDiff ||
+                    tab.input.uri?.toString() === definition.toString()));
+                await vscode.window.showTextDocument(anchor, { preview: false });
+                await commitPanel.openWorkingFileDiff(checked[0], checked);
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === caller.toString(), "second working diff");
+                await vscode.commands.executeCommand("vscode.executeDefinitionProvider", caller, call);
+                assert.equal(main.tabs.length, 1, "hover away from the cursor leaves the main area alone");
+                await vscode.commands.executeCommand("workbench.action.closeModalEditor");
+                await until(() => vscode.window.tabGroups.all.length === 1 &&
+                    main.activeTab?.input?.uri?.toString() === anchor.toString(), "ordinary dismissal returns to the previous editor");
+                console.log("PASS: native Back and Forward between a working diff call site and a definition");
+            } finally {
+                definitions.dispose();
+            }
             console.log("PASS: checked-file preview skips unchecked files in both directions");
         } finally {
             commitPanel.dispose();

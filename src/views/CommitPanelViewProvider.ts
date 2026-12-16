@@ -29,6 +29,7 @@ import {
 } from "../services/multiDiffService";
 import { buildFileTree, type TreeEntry } from "../webviews/react/shared/fileTree";
 import type { InboundMessage } from "../webviews/react/commit-panel/types";
+import { originalDiffTab } from "../services/DiffOverlayController";
 import { IconThemeService } from "./shared";
 import { registerThemeChangeListeners, disposeAll } from "./shared/themeListeners";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
@@ -352,7 +353,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         editor: vscode.TextEditor | null | undefined = undefined,
     ): Promise<DiffNavigationState> {
         const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
-        const preview = tab && this.previewTabs.get(tab);
+        const preview = tab && this.previewTabs.get(originalDiffTab(tab));
         if (editor === null && !preview) {
             return {
                 active: false,
@@ -397,7 +398,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         const groups = vscode.window.tabGroups;
         const group = groups?.all.find(candidate => candidate.viewColumn === editor.viewColumn) ?? groups?.activeTabGroup;
         const tab = group?.activeTab;
-        const preview = tab && this.previewTabs.get(tab);
+        const preview = tab && this.previewTabs.get(originalDiffTab(tab));
         if (preview) return preview;
         return this.getTargetForUri(uri);
     }
@@ -527,7 +528,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
 
     async navigateFile(direction: "next" | "previous", editor?: vscode.TextEditor): Promise<void> {
         const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
-        const active = editor ? this.getEditorTarget(editor) : (tab && this.previewTabs.get(tab)) ?? this.activeFile;
+        const active = editor ? this.getEditorTarget(editor) : (tab && this.previewTabs.get(originalDiffTab(tab))) ?? this.activeFile;
         const target = this.getAdjacentWorkingFileTarget(direction, active);
         if (target) await this.openWorkingFileDiff(target, active?.previewFiles);
     }

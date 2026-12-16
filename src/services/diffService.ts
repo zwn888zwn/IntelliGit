@@ -14,7 +14,7 @@ import { runWithNotificationProgress } from "../utils/notifications";
 import { getCommitParentHashes, pickMainlineParent, buildCommitFilePatch } from "./gitHelpers";
 import { assertRepoRelativePath } from "../utils/fileOps";
 import { EMPTY_TREE_HASH } from "../utils/constants";
-import { openCommitPanelDiff } from "./DiffOverlayController";
+import { openCommitPanelDiff, trackWorkingDiff } from "./DiffOverlayController";
 
 const DIFF_DOCUMENT_SCHEME = "intelligit-diff";
 const DIFF_EDITABLE_SCHEME = "intelligit-diff-editable";
@@ -1169,7 +1169,11 @@ export async function openWorkingTreeFileDiff(
                 : workingTreeUri;
         }
     }
-    return openCommitPanelDiff(leftDoc.uri, rightUri, title, workingTreeUri, /\.ipynb$/i.test(safePath));
+    const tab = await openCommitPanelDiff(leftDoc.uri, rightUri, title, workingTreeUri, /\.ipynb$/i.test(safePath));
+    if (tab && rightUri.scheme === "file") {
+        trackWorkingDiff(tab, () => diffProvider.createUri(leftPath, "HEAD", leftSnapshot.content, { repoRoot }));
+    }
+    return tab;
 }
 
 async function fileExists(uri: vscode.Uri): Promise<boolean> {
