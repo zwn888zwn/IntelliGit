@@ -14,7 +14,7 @@ import { runWithNotificationProgress } from "../utils/notifications";
 import { getCommitParentHashes, pickMainlineParent, buildCommitFilePatch } from "./gitHelpers";
 import { assertRepoRelativePath } from "../utils/fileOps";
 import { EMPTY_TREE_HASH } from "../utils/constants";
-import { openCommitPanelDiff, trackWorkingDiff } from "./DiffOverlayController";
+import { openCommitPanelDiff, trackWorkingDiff, type DiffOpenOptions } from "./DiffOverlayController";
 
 const DIFF_DOCUMENT_SCHEME = "intelligit-diff";
 const DIFF_EDITABLE_SCHEME = "intelligit-diff-editable";
@@ -1083,6 +1083,7 @@ export async function openWorkingTreeFileDiff(
     repoRoot: string,
     gitOps: GitOps,
     title = `${file.path} (HEAD ↔ Working Tree)`,
+    options: DiffOpenOptions = {},
 ): Promise<vscode.Tab | undefined> {
     const safePath = assertRepoRelativePath(file.path);
     const leftPath = file.renamedFrom ? assertRepoRelativePath(file.renamedFrom) : safePath;
@@ -1096,7 +1097,7 @@ export async function openWorkingTreeFileDiff(
         return openCommitPanelDiff(
             await createTransparentImagePlaceholderUri(safePath, "left"),
             workingTreeUri,
-            title, workingTreeUri, true,
+            title, workingTreeUri, true, options,
         );
     }
     if (
@@ -1109,7 +1110,7 @@ export async function openWorkingTreeFileDiff(
         return openCommitPanelDiff(
             createGitResourceUri(vscode.Uri.file(path.join(repoRoot, leftPath)), "HEAD"),
             workingTreeUri,
-            title, workingTreeUri, true,
+            title, workingTreeUri, true, options,
         );
     }
     const leftContent =
@@ -1118,6 +1119,7 @@ export async function openWorkingTreeFileDiff(
             : isKnownBinary
               ? binaryPlaceholder(leftPath, "HEAD")
               : await gitOps.getFileContentAtRef(leftPath, "HEAD").catch(() => "");
+    if (options.isCurrent && !options.isCurrent()) return;
     const leftSnapshot = makeTextDiffSnapshot(leftPath, leftContent, "HEAD");
 
     const diffProvider = getDiffContentProvider();
@@ -1169,7 +1171,7 @@ export async function openWorkingTreeFileDiff(
                 : workingTreeUri;
         }
     }
-    const tab = await openCommitPanelDiff(leftDoc.uri, rightUri, title, workingTreeUri, /\.ipynb$/i.test(safePath));
+    const tab = await openCommitPanelDiff(leftDoc.uri, rightUri, title, workingTreeUri, /\.ipynb$/i.test(safePath), options);
     if (tab && rightUri.scheme === "file") {
         trackWorkingDiff(tab, () => diffProvider.createUri(leftPath, "HEAD", leftSnapshot.content, { repoRoot }));
     }

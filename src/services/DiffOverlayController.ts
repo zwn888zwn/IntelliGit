@@ -33,12 +33,23 @@ interface DefinitionReturn {
     timer: ReturnType<typeof setTimeout>;
 }
 
+export interface DiffOpenOptions {
+    isCurrent?: () => boolean;
+    position?: vscode.Position;
+}
+
 /** Open directly in the modal, including custom diff editors with opaque tab inputs. */
 export async function openCommitPanelDiff(original: vscode.Uri, modified: vscode.Uri, title: string,
-    source: vscode.Uri, useNativeViewer = false): Promise<vscode.Tab | undefined> {
-    const tab = await activeController?.openPanelDiff(original, modified, title, source, useNativeViewer);
+    source: vscode.Uri, useNativeViewer = false, options: DiffOpenOptions = {}): Promise<vscode.Tab | undefined> {
+    const tab = await activeController?.openPanelDiff(original, modified, title, source, useNativeViewer, options);
     if (tab) return tab;
-    await vscode.commands.executeCommand("vscode.diff", original, modified, title);
+    if (options.isCurrent && !options.isCurrent()) return;
+    const pos = options.position;
+    if (pos && !useNativeViewer) {
+        await vscode.commands.executeCommand("vscode.diff", original, modified, title, { selection: new vscode.Range(pos, pos) });
+    } else {
+        await vscode.commands.executeCommand("vscode.diff", original, modified, title);
+    }
     const active = vscode.window.tabGroups?.activeTabGroup?.activeTab;
     return active?.label === title ? active : undefined;
 }
@@ -428,8 +439,8 @@ export class DiffOverlayController implements vscode.Disposable {
     }
 
     openPanelDiff(original: vscode.Uri, modified: vscode.Uri, title: string,
-        source: vscode.Uri, useNativeViewer: boolean): Promise<vscode.Tab | undefined> {
-        const pending = this.panelQueue.then(() => this.openPanelTab(original, modified, title, source, useNativeViewer));
+        source: vscode.Uri, useNativeViewer: boolean, options: DiffOpenOptions = {}): Promise<vscode.Tab | undefined> {
+        const pending = this.panelQueue.then(() => this.openPanelTab(original, modified, title, source, useNativeViewer, options));
         this.panelQueue = pending.catch(() => {});
         return pending;
     }
@@ -493,17 +504,19 @@ export class DiffOverlayController implements vscode.Disposable {
     }
 
     private async openPanelTab(original: vscode.Uri, modified: vscode.Uri, title: string,
-        source: vscode.Uri, useNativeViewer: boolean): Promise<vscode.Tab | undefined> {
+        source: vscode.Uri, useNativeViewer: boolean, options: DiffOpenOptions): Promise<vscode.Tab | undefined> {
         await this.ready;
-        if (!this.enabled()) return undefined;
+        if (!this.enabled() || (options.isCurrent && !options.isCurrent())) return undefined;
         const groups = vscode.window.tabGroups;
         const main = groups.activeTabGroup;
         const previousGroups = new Set(groups.all);
         const expected = new vscode.TabInputTextDiff(original, modified);
         this.moving = true;
         try {
+            const pos = options.position;
+            const selection = pos && { startLineNumber: pos.line + 1, startColumn: pos.character + 1 };
             await vscode.commands.executeCommand(OPEN_DIFF, original, modified, title, [
-                MODAL_GROUP, useNativeViewer ? { pinned: true } : { pinned: true, override: "default" },
+                MODAL_GROUP, useNativeViewer ? { pinned: true } : { pinned: true, override: "default", selection },
             ]);
         } catch (error) {
             this.moving = false;

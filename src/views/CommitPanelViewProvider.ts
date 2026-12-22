@@ -33,7 +33,14 @@ import { originalDiffTab } from "../services/DiffOverlayController";
 import { IconThemeService } from "./shared";
 import { registerThemeChangeListeners, disposeAll } from "./shared/themeListeners";
 import type { RepositoryEntry } from "../services/RepositoryContextService";
-type WorkingDiffTarget = RepoPathRef & { previewFiles?: RepoPathRef[] };
+type WorkingDiffTarget = RepoPathRef & {
+    previewFiles?: RepoPathRef[];
+    positions?: Map<string, vscode.Position>;
+};
+
+function targetKey(target: RepoPathRef): string {
+    return `${target.repoRoot}\u0000${target.path}`;
+}
 
 export interface DiffNavigationState {
     active: boolean;
@@ -48,11 +55,13 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
 
     private view?: vscode.WebviewView;
     private files: WorkingFile[] = [];
+    private workingFileOrder?: RepoPathRef[];
     private stashes: StashEntry[] = [];
     private selectedShelfIndex: number | null = null;
     private shelfFiles: WorkingFile[] = [];
     private shelfSelectionRequest = 0;
     private refreshRequest = 0;
+    private diffRequest = 0;
     private folderIconsByName: ThemeFolderIconMap = {};
     private lastFileCount = 0;
     private committing = false;
@@ -142,10 +151,12 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         this.repository = repository;
         this.postToWebview({ type: "setRepositoryContext", repository });
         if (!repository) {
+            this.diffRequest++;
             void Promise.resolve(
                 vscode.commands.executeCommand("setContext", "intelligit.commitPanel.refreshing", false),
             ).catch(() => {});
             this.files = [];
+            this.workingFileOrder = undefined;
             this.folderIconsByName = {};
             this.setActiveFile(null);
             this._onDidChangeFileCount.fire(0);
@@ -213,6 +224,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
             if (request !== this.refreshRequest || this.repository?.root !== root) return;
             this.folderIconsByName = folderIconsByName;
             this.files = files;
+            this.workingFileOrder = undefined;
             if (this.activeFile && !this.hasWorkingFile(this.activeFile)) {
                 this.setActiveFile(null);
             }
@@ -241,6 +253,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
             });
             if (stashError) this.postToWebview({ type: "error", message: stashError });
             this.postActiveFile();
+            this.updateNavigationContexts();
         } finally {
             if (request === this.refreshRequest) {
                 this.postToWebview({ type: "refreshing", active: false });
@@ -354,23 +367,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
     ): Promise<DiffNavigationState> {
         const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
         const preview = tab && this.previewTabs.get(originalDiffTab(tab));
-        if (editor === null && !preview) {
-            return {
-                active: false,
-                hasPrevious: false,
-                hasNext: false,
-                currentFile: 0,
-                totalFiles: 0,
-            };
-        }
-        const activeFile = editor ? this.getEditorTarget(editor) : preview ?? this.activeFile;
-        const files = this.getVisibleWorkingFileTargets(activeFile);
-        let currentIndex = activeFile
-            ? files.findIndex(
-                  (file) =>
-                      file.repoRoot === activeFile.repoRoot && file.path === activeFile.path,
-              )
-            : -1;
+        const activeFile = editor ? this.getEditorTarget(editor) : preview ?? (editor === null ? null : this.activeFile);
         if (!activeFile) {
             return {
                 active: false,
@@ -380,9 +377,11 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 totalFiles: 0,
             };
         }
+        const files = this.getVisibleWorkingFileTargets(activeFile);
+        const currentIndex = files.findIndex(file => file.repoRoot === activeFile.repoRoot && file.path === activeFile.path);
         if (currentIndex < 0) {
-            files.push(activeFile);
-            currentIndex = files.length - 1;
+            // The file may have been committed while its diff was open.
+            return { active: true, hasPrevious: false, hasNext: false, currentFile: 1, totalFiles: 1 };
         }
         return {
             active: true,
@@ -407,13 +406,14 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         if (!uri) return null;
         const diffTarget = this.getCommitDiffTargetForUri(uri);
         if (diffTarget) return diffTarget;
+        let owner: RepoPathRef | null = null;
         for (const repository of this.getRepositories()) {
             const filePath = getRepoRelativeFilePathFromUri(uri, repository.root);
-            if (!filePath) continue;
-            const target = { repoRoot: repository.root, path: filePath };
-            return this.hasWorkingFile(target) ? target : null;
+            if (filePath && (!owner || repository.root.length > owner.repoRoot.length)) {
+                owner = { repoRoot: repository.root, path: filePath };
+            }
         }
-        return null;
+        return owner && this.hasWorkingFile(owner) ? owner : null;
     }
 
     private getCommitDiffTargetForUri(uri: vscode.Uri): WorkingDiffTarget | null {
@@ -425,12 +425,19 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         if (ref !== "HEAD" && ref !== "working-tree") return null;
         const filePath = getDiffOriginalFilePathFromUri(uri);
         if (!filePath) return null;
-        if (this.activeFile?.path === filePath) return { repoRoot: this.activeFile.repoRoot, path: filePath };
-        for (const repository of this.getRepositories()) {
-            const target = { repoRoot: repository.root, path: filePath };
-            if (this.hasWorkingFile(target)) return target;
+        const root = query.get("repoRoot");
+        if (root) {
+            const target = { repoRoot: root, path: filePath };
+            return this.hasWorkingFile(target) ? target : null;
         }
-        return null;
+        const source = query.get("sourceFsPath");
+        if (source) return this.getTargetForUri(vscode.Uri.file(source));
+        // Older snapshots may carry only a path. Don't guess across checkouts.
+        const repositories = this.getRepositories();
+        if (repositories.length === 1 && this.activeFile?.path === filePath &&
+            this.activeFile.repoRoot === repositories[0].root) return this.activeFile;
+        const matches = repositories.filter(entry => this.hasWorkingFile({ repoRoot: entry.root, path: filePath }));
+        return matches.length === 1 ? { repoRoot: matches[0].root, path: filePath } : null;
     }
 
     syncActiveEditor(editor: vscode.TextEditor | undefined): void {
@@ -471,8 +478,9 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         return uniqueTargets[nextIndex] ?? null;
     }
 
-    private getVisibleWorkingFileTargets(scope: WorkingDiffTarget | null): RepoPathRef[] {
-        if (scope?.previewFiles) return scope.previewFiles;
+    private getVisibleWorkingFileTargets(scope: WorkingDiffTarget): readonly RepoPathRef[] {
+        if (scope.previewFiles) return scope.previewFiles;
+        if (this.workingFileOrder) return this.workingFileOrder;
         const targets: RepoPathRef[] = [];
         const seen = new Set<string>();
         for (const repository of this.getRepositories()) {
@@ -482,6 +490,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
             this.pushVisibleTreeTargets(targets, seen, buildFileTree(tracked));
             this.pushVisibleTreeTargets(targets, seen, buildFileTree(unversioned));
         }
+        this.workingFileOrder = targets;
         return targets;
     }
 
@@ -495,7 +504,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
                 this.pushVisibleTreeTargets(targets, seen, entry.children);
                 continue;
             }
-            const key = `${entry.file.repoRoot}\u0000${entry.file.path}`;
+            const key = targetKey(entry.file);
             if (seen.has(key)) continue;
             seen.add(key);
             targets.push({ repoRoot: entry.file.repoRoot, path: entry.file.path });
@@ -503,10 +512,15 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
     }
 
     async openWorkingFileDiff(target: RepoPathRef, previewFiles?: RepoPathRef[]): Promise<void> {
+        await this.openReviewFile(target, previewFiles, new Map());
+    }
+
+    private async openReviewFile(target: RepoPathRef, previewFiles: RepoPathRef[] | undefined,
+        positions: Map<string, vscode.Position>, fromTab?: vscode.Tab): Promise<void> {
         const repository = this.getRepositoryEntry(target.repoRoot);
         const safePath = assertRepoRelativePath(target.path);
-        const active = { repoRoot: repository.root, path: safePath, previewFiles };
-        this.setActiveFile(active);
+        const request = ++this.diffRequest;
+        const active = { repoRoot: repository.root, path: safePath, previewFiles, positions };
         const file =
             this.files.find((item) => item.repoRoot === repository.root && item.path === safePath) ??
             ({
@@ -518,19 +532,33 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
         const index = previewFiles?.findIndex(item => item.path === safePath && item.repoRoot === repository.root);
         const title = previewFiles && index !== undefined
             ? `${safePath} (HEAD ↔ Working Tree) · ${index + 1}/${previewFiles.length}` : undefined;
-        const tab = await openWorkingTreeFileDiff(file, repository.root, repository.gitOps, title);
-        if (tab) this.previewTabs.delete(tab);
-        if (previewFiles) {
-            if (tab) this.previewTabs.set(tab, active);
-            this.setActiveFile(active);
-        }
+        const tab = await openWorkingTreeFileDiff(file, repository.root, repository.gitOps, title, {
+            position: positions.get(targetKey(active)),
+            isCurrent: () => request === this.diffRequest && (!fromTab || vscode.window.tabGroups.activeTabGroup.activeTab === fromTab),
+        });
+        if (request !== this.diffRequest || (fromTab && !tab)) return;
+        if (tab) this.previewTabs.set(tab, active);
+        this.setActiveFile(active);
     }
 
     async navigateFile(direction: "next" | "previous", editor?: vscode.TextEditor): Promise<void> {
         const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
         const active = editor ? this.getEditorTarget(editor) : (tab && this.previewTabs.get(originalDiffTab(tab))) ?? this.activeFile;
         const target = this.getAdjacentWorkingFileTarget(direction, active);
-        if (target) await this.openWorkingFileDiff(target, active?.previewFiles);
+        if (!active || !target) return;
+        const positions = active.positions ?? new Map<string, vscode.Position>();
+        if (editor && tab?.input instanceof vscode.TabInputTextDiff &&
+            editor.document.uri.toString() === tab.input.modified.toString()) {
+            // Reviewers often scroll without moving the caret. Keep the
+            // visible code in view instead of jumping back to an offscreen caret.
+            const caret = editor.selection.active;
+            const visible = editor.visibleRanges;
+            const position = visible.length && !visible.some(range => range.contains(caret))
+                ? new vscode.Position(Math.floor((visible[0].start.line + visible[0].end.line) / 2), 0)
+                : caret;
+            positions.set(targetKey(active), position);
+        }
+        await this.openReviewFile(target, active.previewFiles, positions, tab);
     }
 
     private groupTargetsByRepository(targets: RepoPathRef[]): Map<string, string[]> {
@@ -1044,6 +1072,7 @@ export class CommitPanelViewProvider implements vscode.WebviewViewProvider {
     }
 
     dispose(): void {
+        this.diffRequest++;
         this.iconTheme.dispose();
         this.disposeThemeChangeDisposables();
         this._onDidChangeFileCount.dispose();

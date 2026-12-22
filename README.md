@@ -179,6 +179,11 @@ The existing direct branch and working-tree comparisons remain available.
 
 ### Overlay navigation
 
+In a Commit panel review, **Next File** and **Previous File** remember the
+working-side position for each file in that review. If you scroll past the
+cursor, returning brings the visible section back into view. Starting a new
+review resets these positions. This also works in regular diff tabs.
+
 Opening a native file diff automatically shows it in a large overlay inside the
 current project window. This includes IntelliGit and VS Code Source Control file
 diffs. Press **Escape** or close the overlay to return; the Git Log stays behind it.

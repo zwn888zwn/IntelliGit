@@ -973,6 +973,42 @@ describe("view providers integration", () => {
         provider.dispose();
     });
 
+    it("does not reopen a slow working diff over a newer choice", async () => {
+        const { provider, gitOps } = await setupCommitPanelProvider();
+        let release!: (content: string) => void;
+        gitOps.getFileContentAtRef.mockReturnValueOnce(new Promise<string>(resolve => { release = resolve; }));
+        const slow = provider.openWorkingFileDiff({ repoRoot: "/repo", path: "slow.go" });
+        await provider.openWorkingFileDiff({ repoRoot: "/repo", path: "latest.go" });
+        release("old");
+        await slow;
+        expect(executeCommand.mock.calls.filter(([name]) => name === "vscode.diff").map(call => call[3]))
+            .toEqual(["latest.go (HEAD ↔ Working Tree)"]);
+        provider.dispose();
+    });
+
+    it("uses the actual worktree for identical paths, nested checkouts and editable snapshots", async () => {
+        const { CommitPanelViewProvider } = await import("../../src/views/CommitPanelViewProvider");
+        const entries = ["/repo", "/repo/nested", "/other"].map(root => {
+            const gitOps = makeGitOpsMock();
+            gitOps.getStatus.mockResolvedValue([{ repoRoot: root, path: "shared.md", status: "M", staged: false, additions: 1, deletions: 0 }]);
+            return { root, gitOps, info: { name: root, root } };
+        });
+        const provider = new CommitPanelViewProvider(
+            { fsPath: "/ext", path: "/ext" } as never, entries[0].gitOps as never, undefined, () => entries as never,
+        );
+        provider.setRepositoryContext(testRepository);
+        await provider.refresh();
+        const state = (uri: object) => provider.getDiffNavigationState({ document: { uri } } as never);
+        expect(await state({ scheme: "intelligit-diff", query: "ref=HEAD&path=shared.md&repoRoot=%2Fother" }))
+            .toMatchObject({ currentFile: 3, totalFiles: 3 });
+        expect(await state({ scheme: "file", fsPath: "/repo/nested/shared.md" })).toMatchObject({ currentFile: 2 });
+        expect(await state({ scheme: "intelligit-diff-editable", query: "ref=working-tree&path=shared.md&sourceFsPath=%2Fother%2Fshared.md" }))
+            .toMatchObject({ currentFile: 3 });
+        expect(await state({ scheme: "intelligit-diff", query: "ref=HEAD&path=shared.md&repoRoot=%2Fremoved" }))
+            .toMatchObject({ active: false });
+        provider.dispose();
+    });
+
     it("keeps checked preview navigation within the original selection", async () => {
         const { provider, gitOps, webview } = await setupCommitPanelProvider();
         gitOps.getStatus.mockResolvedValue(["a.ts", "b.ts", "c.ts"].map(path => ({

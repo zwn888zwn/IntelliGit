@@ -58,7 +58,6 @@ import { runWithNotificationProgress } from "./utils/notifications";
 import { showPushSuccessWithRequestLink } from "./utils/pushMergeRequest";
 import {
     RepositoryContextService,
-    createRepositoryScopedExecutor,
     createRepositoryScopedGitOps,
     type RepositoryEntry,
 } from "./services/RepositoryContextService";
@@ -173,7 +172,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push(symbolInsights);
     const todoView = new TodoViewProvider(context.extensionUri, () => repositoryService.getCurrentRepository());
     context.subscriptions.push(todoView);
-    const executor = createRepositoryScopedExecutor(repositoryService);
     const gitOps = createRepositoryScopedGitOps(repositoryService);
     registerDiffContentProvider(context.subscriptions);
 
@@ -2457,6 +2455,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             await updateIntelliGitDiffNavigationContext();
         }),
         vscode.window.onDidChangeTextEditorSelection((event) => {
+            // A diff opened behind the overlay can emit selection events while
+            // the reviewed file still has focus.
+            if (event.textEditor !== vscode.window.activeTextEditor) return;
             commitPanel.syncActiveEditor(event.textEditor);
             ProjectBranchComparisonPanel.syncActiveEditor(event.textEditor);
             void updateIntelliGitDiffNavigationContext();

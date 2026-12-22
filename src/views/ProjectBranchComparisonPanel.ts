@@ -374,6 +374,11 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
         if (!uri) return null;
         if (uri.scheme === "file") {
             if (this.target.kind !== "working-tree") return null;
+            // The working side can be shared with Commit or another branch
+            // comparison. Only the original side identifies the owning panel.
+            const input = vscode.window.tabGroups.activeTabGroup?.activeTab?.input;
+            if (input instanceof vscode.TabInputTextDiff && input.modified.toString() === uri.toString() &&
+                getProjectComparisonIdFromUri(input.original) !== this.comparisonId) return null;
             return getRepoRelativeFilePathFromUri(uri, this.repository.root);
         }
         const ref = getDiffRefFromUri(uri);

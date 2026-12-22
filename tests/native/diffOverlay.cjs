@@ -95,7 +95,7 @@ exports.run = async () => {
         await vscode.window.tabGroups.close(main.activeTab);
         const rootUri = vscode.Uri.file(workspace);
         const files = ["a.go", "b.go", "games.go"];
-        for (const file of files.slice(0, 2)) await fs.writeFile(path.join(workspace, file), "// working tree\n");
+        for (const file of files.slice(0, 2)) await fs.writeFile(path.join(workspace, file), "// working tree\n".repeat(90));
         const git = {
             getConflictOperation: async () => null,
             canAmendHead: async () => true,
@@ -110,6 +110,12 @@ exports.run = async () => {
             await commitPanel.refresh();
             const checked = ["a.go", "games.go"].map(file => ({ repoRoot: workspace, path: file }));
             await commitPanel.openWorkingFileDiff(checked[0], checked);
+            await until(() => vscode.window.activeTextEditor?.document.uri.fsPath === path.join(workspace, "a.go"), "first checked diff");
+            const reviewed = new vscode.Position(70, 7);
+            const firstEditor = vscode.window.activeTextEditor;
+            firstEditor.selection = new vscode.Selection(reviewed, reviewed);
+            firstEditor.revealRange(firstEditor.selection, vscode.TextEditorRevealType.InCenter);
+            await until(() => firstEditor.visibleRanges.some(range => range.contains(reviewed)), "reviewed line visible");
             await commitPanel.navigateFile("next", vscode.window.activeTextEditor);
             assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab.label, "games.go (HEAD ↔ Working Tree) · 2/2");
             const checkedState = await commitPanel.getDiffNavigationState(vscode.window.activeTextEditor);
@@ -117,8 +123,28 @@ exports.run = async () => {
             assert.equal(checkedState.totalFiles, 2);
             await commitPanel.navigateFile("previous", vscode.window.activeTextEditor);
             assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab.label, "a.go (HEAD ↔ Working Tree) · 1/2");
+            await until(() => vscode.window.activeTextEditor?.selection.active.isEqual(reviewed) &&
+                vscode.window.activeTextEditor.visibleRanges.some(range => range.contains(reviewed)), "Previous restores the reviewed line");
+            const scrolled = vscode.window.activeTextEditor;
+            scrolled.revealRange(new vscode.Range(0, 0, 0, 0), vscode.TextEditorRevealType.AtTop);
+            await until(() => scrolled.visibleRanges[0].start.line === 0, "scroll to the start without moving the caret");
+            const topSection = scrolled.visibleRanges[0];
+            await commitPanel.navigateFile("next", scrolled);
+            await commitPanel.navigateFile("previous", vscode.window.activeTextEditor);
+            await until(() => topSection.contains(vscode.window.activeTextEditor.selection.active) &&
+                vscode.window.activeTextEditor.visibleRanges.some(range => range.contains(topSection.start)), "Previous restores scroll-only reading");
+            const normalRead = git.getFileContentAtRef;
+            let finishRead;
+            git.getFileContentAtRef = () => new Promise(resolve => { finishRead = resolve; });
+            const pendingNavigation = commitPanel.navigateFile("next", vscode.window.activeTextEditor);
+            await until(() => !!finishRead, "next diff reading HEAD");
             await vscode.commands.executeCommand("workbench.action.closeModalEditor");
             await until(() => vscode.window.tabGroups.all.length === 1, "close checked-file preview");
+            git.getFileContentAtRef = normalRead;
+            finishRead("// HEAD");
+            await pendingNavigation;
+            assert.equal(vscode.window.tabGroups.all.length, 1, "late HEAD read must not reopen a dismissed overlay");
+            console.log("PASS: checked diff remembers the reviewed line and respects Escape during a slow read");
             await vscode.window.tabGroups.close(main.activeTab);
             const caller = vscode.Uri.file(path.join(workspace, "a.go"));
             const definition = vscode.Uri.file(path.join(workspace, "definition.go"));
@@ -207,6 +233,21 @@ exports.run = async () => {
             } finally {
                 definitions.dispose();
             }
+            await vscode.workspace.getConfiguration("workbench.editor").update("useModal", "off", true);
+            await commitPanel.openWorkingFileDiff(checked[0], checked);
+            await until(() => main.activeTab?.input?.modified?.toString() === caller.toString(), "docked working diff");
+            const docked = vscode.window.activeTextEditor;
+            const cursor = new vscode.Position(11, 22);
+            docked.selection = new vscode.Selection(cursor, cursor);
+            await until(() => docked.selection.active.isEqual(cursor), "cursor in docked diff");
+            await commitPanel.navigateFile("next", docked);
+            await until(() => main.activeTab?.input?.modified?.toString() === modified.toString(), "next docked file");
+            await commitPanel.navigateFile("previous", vscode.window.activeTextEditor);
+            await until(() => main.activeTab?.input?.modified?.toString() === caller.toString() &&
+                vscode.window.activeTextEditor?.selection.active.isEqual(cursor), "restore docked diff position");
+            await vscode.window.tabGroups.close(main.tabs.filter(tab => tab.input instanceof vscode.TabInputTextDiff));
+            await vscode.workspace.getConfiguration("workbench.editor").update("useModal", "some", true);
+            console.log("PASS: normal diff tabs restore positions with modal editors disabled");
             console.log("PASS: checked-file preview skips unchecked files in both directions");
         } finally {
             commitPanel.dispose();

@@ -163,6 +163,10 @@ let activeTextEditor:
     | undefined = undefined;
 let editorTabGroups: unknown[] = [{}, {}];
 
+class MockTextDiff {
+    constructor(readonly original: unknown, readonly modified: unknown) {}
+}
+
 class MockDisposable {
     constructor(private readonly fn: () => void) {}
     dispose(): void {
@@ -532,6 +536,7 @@ vi.mock("fs", () => ({
 
 const registerLmTool = vi.fn(() => ({ dispose: vi.fn() }));
 vi.mock("vscode", () => ({
+    TabInputTextDiff: MockTextDiff,
     lm: { registerTool: registerLmTool },
     LanguageModelToolResult: class { constructor(public content: unknown[]) {} },
     LanguageModelTextPart: class { constructor(public value: string) {} },
@@ -647,6 +652,9 @@ vi.mock("vscode", () => ({
             return activeTextEditor;
         },
         tabGroups: {
+            get activeTabGroup() {
+                return editorTabGroups[0];
+            },
             get all() {
                 return editorTabGroups;
             },
@@ -1249,6 +1257,7 @@ describe("extension integration", () => {
         deleteFileListeners.length = 0;
         renameFileListeners.length = 0;
         activeEditorListeners.length = 0;
+        editorSelectionListeners.length = 0;
         workspaceFolderListeners.length = 0;
         fsWatchCallbacks.length = 0;
         fsWatchPaths.length = 0;
@@ -1639,6 +1648,17 @@ describe("extension integration", () => {
         );
         expect(gitOpsState.abortMerge).toHaveBeenCalled();
         expect(showInformationMessage).toHaveBeenCalledWith("Merge aborted.");
+    });
+
+    it("ignores selection changes in an editor behind the active Diff", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: [] } as unknown as MockExtensionContext);
+        const sync = latestCommitPanelProvider!.syncActiveEditor;
+        sync.mockClear();
+        for (const listener of editorSelectionListeners) listener({ textEditor: { document: { uri: { scheme: "file", fsPath: "/repo/other.ts" } } } });
+        expect(sync).not.toHaveBeenCalled();
+        for (const listener of editorSelectionListeners) listener({ textEditor: activeTextEditor });
+        expect(sync).toHaveBeenCalledWith(activeTextEditor);
     });
 
     it("opens the previous working file without custom hunk navigation", async () => {
@@ -3856,6 +3876,25 @@ describe("extension integration", () => {
             type: "error",
             message: "comparison refresh failed",
         });
+    });
+
+    it("keeps Commit review navigation when a comparison of the same working file is still open", async () => {
+        const { activate } = await import("../../src/extension");
+        await activate({ extensionUri: { fsPath: "/ext", path: "/ext" }, subscriptions: mockDisposables } as MockExtensionContext);
+        showQuickPick.mockImplementation(async items => items.find(item => item.refName === "feature-local" || item.fromMergeBase === false));
+        await registeredCommands.get("intelligit.compareProjectWithBranch")?.({ scheme: "file", fsPath: "/repo-a", path: "/repo-a" });
+        await waitForAsync();
+        const panel = latestWebviewPanel!;
+        await panel.emitMessage({ type: "openDiff", path: "src/changed.ts" });
+        await waitForAsync();
+        const uri = { scheme: "file", fsPath: "/repo-a/src/changed.ts", path: "/repo-a/src/changed.ts" };
+        const original = { scheme: "intelligit-diff", query: "ref=HEAD&path=src%2Fchanged.ts&repoRoot=%2Frepo-a" };
+        editorTabGroups = [{ activeTab: { input: new MockTextDiff(original, uri) } }];
+        activeTextEditor = { document: { uri } };
+        for (const listener of activeEditorListeners) await listener(activeTextEditor);
+        await registeredCommands.get("intelligit.nextDiffFile")?.();
+        expect(latestCommitPanelProvider!.navigateFile).toHaveBeenCalledWith("next", activeTextEditor);
+        panel.dispose();
     });
 
     it("tracks project comparison panel recency and falls back when the active panel closes", async () => {
