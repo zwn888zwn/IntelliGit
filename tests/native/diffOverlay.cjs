@@ -122,10 +122,14 @@ exports.run = async () => {
             await vscode.window.tabGroups.close(main.activeTab);
             const caller = vscode.Uri.file(path.join(workspace, "a.go"));
             const definition = vscode.Uri.file(path.join(workspace, "definition.go"));
-            await fs.writeFile(caller.fsPath, "package demo\n" + "\n".repeat(10) + "func register() { handleRequest() }\n");
+            await fs.writeFile(caller.fsPath, "package demo\n" + "\n".repeat(10) +
+                "func register() { handleRequest() }\nfunc local() { localRequest() }\n\n\nfunc localRequest() {}\n");
             await fs.writeFile(definition.fsPath, "package demo\n\nfunc handleRequest() {}\n");
             const definitions = vscode.languages.registerDefinitionProvider({ scheme: "file" }, {
-                provideDefinition(document) {
+                provideDefinition(document, position) {
+                    if (document.uri.toString() === caller.toString() && position.line === 12) {
+                        return new vscode.Location(caller, new vscode.Position(15, 5));
+                    }
                     if (document.uri.toString() === caller.toString()) return new vscode.Location(definition, new vscode.Position(2, 6));
                 },
             });
@@ -153,12 +157,53 @@ exports.run = async () => {
                 await vscode.window.showTextDocument(anchor, { preview: false });
                 await commitPanel.openWorkingFileDiff(checked[0], checked);
                 await until(() => vscode.window.activeTextEditor?.document.uri.toString() === caller.toString(), "second working diff");
+                const priorTabs = [...main.tabs];
                 await vscode.commands.executeCommand("vscode.executeDefinitionProvider", caller, call);
-                assert.equal(main.tabs.length, 1, "hover away from the cursor leaves the main area alone");
+                assert.deepEqual(main.tabs, priorTabs, "hover away from the cursor leaves the main area alone");
                 await vscode.commands.executeCommand("workbench.action.closeModalEditor");
                 await until(() => vscode.window.tabGroups.all.length === 1 &&
                     main.activeTab?.input?.uri?.toString() === anchor.toString(), "ordinary dismissal returns to the previous editor");
                 console.log("PASS: native Back and Forward between a working diff call site and a definition");
+
+                await commitPanel.openWorkingFileDiff(checked[0], checked);
+                await until(() => vscode.window.activeTextEditor?.document.uri.toString() === caller.toString(), "local working diff");
+                const localEditor = vscode.window.activeTextEditor;
+                const localCall = new vscode.Position(12, 17);
+                const localDefinition = new vscode.Position(15, 5);
+                localEditor.selection = new vscode.Selection(localCall, localCall);
+                await until(() => localEditor.selection.active.isEqual(localCall), "cursor on local call");
+                // A lookup under the cursor followed by an unrelated cursor command
+                // should neither jump to source nor keep a temporary tab around.
+                await vscode.commands.executeCommand("vscode.executeDefinitionProvider", caller, localCall);
+                const unrelated = new vscode.Position(11, 0);
+                localEditor.selection = new vscode.Selection(unrelated, unrelated);
+                await until(() => main.activeTab?.input?.uri?.toString() === anchor.toString(), "discard hover-only diff");
+                assert.equal(vscode.window.activeTextEditor, localEditor);
+                localEditor.selection = new vscode.Selection(localCall, localCall);
+                await until(() => localEditor.selection.active.isEqual(localCall), "return to local call");
+                const inSource = () => main.activeTab?.input instanceof vscode.TabInputText &&
+                    main.activeTab.input.uri.toString() === caller.toString() &&
+                    vscode.window.activeTextEditor?.selection.active.isEqual(localDefinition);
+                const atCallSite = () => main.activeTab?.input instanceof vscode.TabInputTextDiff &&
+                    main.activeTab.input.modified.toString() === caller.toString() &&
+                    vscode.window.activeTextEditor?.selection.active.isEqual(localCall);
+                await vscode.commands.executeCommand("editor.action.revealDefinition");
+                await until(inSource, "nearby definition opens in source");
+                await vscode.commands.executeCommand("workbench.action.navigateBack");
+                await until(atCallSite, "Back from nearby definition");
+                // Outlive the old modal cleanup that discarded the native history entry.
+                await delay(400);
+                assert(atCallSite(), "Back stays at the call even after modal teardown");
+                assert.equal((await vscode.workspace.openTextDocument(main.activeTab.input.original)).getText(), baseline);
+                assert.equal((await commitPanel.getDiffNavigationState(vscode.window.activeTextEditor)).totalFiles, 2);
+                await vscode.commands.executeCommand("workbench.action.navigateForward");
+                await until(inSource, "Forward to nearby definition");
+                await vscode.commands.executeCommand("workbench.action.navigateBack");
+                await until(atCallSite, "Back after Forward");
+                await vscode.window.tabGroups.close(main.tabs.filter(tab => tab.input instanceof vscode.TabInputTextDiff ||
+                    tab.input.uri?.toString() === caller.toString()));
+                await until(() => main.activeTab?.input?.uri?.toString() === anchor.toString(), "return to anchor");
+                console.log("PASS: nearby definition and Back/Forward preserve the checked diff and both positions");
             } finally {
                 definitions.dispose();
             }

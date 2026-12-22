@@ -25,6 +25,14 @@ interface ComparisonSession {
     dockedDiff?: vscode.Tab;
 }
 
+interface DefinitionReturn {
+    modal: vscode.Tab;
+    tab: vscode.Tab;
+    origin: vscode.Position;
+    version: number;
+    timer: ReturnType<typeof setTimeout>;
+}
+
 /** Open directly in the modal, including custom diff editors with opaque tab inputs. */
 export async function openCommitPanelDiff(original: vscode.Uri, modified: vscode.Uri, title: string,
     source: vscode.Uri, useNativeViewer = false): Promise<vscode.Tab | undefined> {
@@ -65,7 +73,7 @@ export class DiffOverlayController implements vscode.Disposable {
     private panelSourceVisible = false;
     private definitionObserver?: vscode.Disposable;
     private definitionTab?: vscode.Tab;
-    private pendingReturn?: { modal: vscode.Tab; tab: vscode.Tab; timer: ReturnType<typeof setTimeout> };
+    private pendingReturn?: DefinitionReturn;
     private readonly snapshots = new WeakMap<vscode.Tab, () => vscode.Uri>();
     private panelQueue: Promise<unknown> = Promise.resolve();
     private modalGroup: vscode.TabGroup | undefined;
@@ -273,7 +281,9 @@ export class DiffOverlayController implements vscode.Disposable {
         const groups = vscode.window.tabGroups;
         const modal = this.modalGroup;
         const active = modal && groups.all.includes(modal) ? modal.activeTab : undefined;
-        const tab = active && this.snapshots.has(active) && this.enabled() ? active : undefined;
+        // In "all" mode VS Code itself keeps navigation inside the modal group.
+        const tab = active && this.snapshots.has(active) && this.enabled() &&
+            vscode.workspace.getConfiguration("workbench.editor").get("useModal") !== "all" ? active : undefined;
         const pending = this.pendingReturn;
         if (pending && pending.modal !== tab) {
             if (pending.tab.group.activeTab && pending.tab.group.activeTab !== pending.tab) {
@@ -298,7 +308,7 @@ export class DiffOverlayController implements vscode.Disposable {
         // group from navigation history. Keep a normal diff behind it so native
         // Back and Forward (including custom keymaps) can use the real call site.
         const file = input.modified;
-        this.definitionObserver = vscode.languages.registerDefinitionProvider({
+        const provider = vscode.languages.registerDefinitionProvider({
             scheme: file.scheme, pattern: new vscode.RelativePattern(path.dirname(file.fsPath), "*"),
         }, {
             provideDefinition: async (document, position, token) => {
@@ -308,17 +318,61 @@ export class DiffOverlayController implements vscode.Disposable {
                     groups.activeTabGroup.activeTab !== tab || editor?.document !== document ||
                     document.uri.toString() !== file.toString() || !editor.selection.active.isEqual(position)) return;
                 try {
-                    await this.prepareDefinitionReturn(tab, input, main, position);
+                    await this.prepareDefinitionReturn(tab, input, main, position, document.version);
                 } catch (error) {
                     console.warn("IntelliGit: could not preserve diff navigation", error);
                 }
                 return undefined;
             },
         });
+        this.definitionObserver = vscode.Disposable.from(provider, vscode.window.onDidChangeTextEditorSelection(event => {
+            const pending = this.pendingReturn;
+            if (!pending || pending.modal !== tab || event.textEditor !== vscode.window.activeTextEditor ||
+                groups.activeTabGroup.activeTab !== tab || event.textEditor.document.uri.toString() !== file.toString()) return;
+            const selection = event.selections[0];
+            if (!selection || selection.active.isEqual(pending.origin)) return;
+            if (event.kind !== vscode.TextEditorSelectionChangeKind.Command || event.selections.length !== 1 ||
+                event.textEditor.document.version !== pending.version) {
+                this.clearPendingReturn();
+                return;
+            }
+            void this.followLocalDefinition(event.textEditor, selection, pending);
+        }));
+    }
+
+    private async followLocalDefinition(editor: vscode.TextEditor, selection: vscode.Selection,
+        pending: DefinitionReturn): Promise<void> {
+        // A hover also invokes definition providers. Only leave the modal if the
+        // cursor actually moved to a definition of the original symbol.
+        const { document } = editor;
+        try {
+            const definitions = await vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[]>(
+                "vscode.executeDefinitionProvider", document.uri, pending.origin);
+            if (this.pendingReturn !== pending || this.definitionTab !== pending.modal ||
+                vscode.window.activeTextEditor !== editor || !editor.selection.isEqual(selection) ||
+                pending.version !== document.version || pending.tab.group.activeTab !== pending.tab) return;
+            const isDefinition = definitions?.some(location => {
+                const uri = "targetUri" in location ? location.targetUri : location.uri;
+                const range = "targetUri" in location ? location.targetSelectionRange ?? location.targetRange : location.range;
+                return uri.toString() === document.uri.toString() && range.start.isEqual(selection.start);
+            });
+            if (!isDefinition) {
+                this.clearPendingReturn();
+                return;
+            }
+
+            // Native Back closes a modal before restoring its selection, dropping
+            // both history entries. Use the same editor pair as a cross-file jump.
+            await vscode.window.showTextDocument(document, {
+                viewColumn: pending.tab.group.viewColumn, selection, preview: false,
+            });
+        } catch (error) {
+            console.warn("IntelliGit: could not follow local definition", error);
+        }
     }
 
     private async prepareDefinitionReturn(modal: vscode.Tab, input: vscode.TabInputTextDiff,
-        main: vscode.TabGroup, position: vscode.Position): Promise<void> {
+        main: vscode.TabGroup, position: vscode.Position, version: number): Promise<void> {
         // A second editor with the exact same input is removed from history
         // when the modal is disposed. Give the immutable HEAD copy its own URI.
         if (this.pendingReturn && this.pendingReturn.modal !== modal) this.clearPendingReturn();
@@ -340,7 +394,7 @@ export class DiffOverlayController implements vscode.Disposable {
         returnOrigins.set(tab, modal);
 
         if (this.pendingReturn) clearTimeout(this.pendingReturn.timer);
-        this.pendingReturn = { modal, tab, timer: setTimeout(() => this.clearPendingReturn(), 5000) };
+        this.pendingReturn = { modal, tab, origin: position, version, timer: setTimeout(() => this.clearPendingReturn(), 5000) };
         // VS Code records only the active group, even when the main area was empty.
         if (main.activeTab === tab) {
             await focusGroup(main);

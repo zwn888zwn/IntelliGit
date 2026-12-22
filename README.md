@@ -187,6 +187,12 @@ Use **在编辑器中打开源文件** in the overlay toolbar to open the workin
 current position in the main editor. The native **Open Modal Editor in Main
 Window** button docks the diff without automatically popping it back out.
 
+When reviewing a **HEAD ↔ Working Tree** diff from the Commit panel, jumping to
+a definition on the working side opens the source in the main editor, even if
+the definition is just a few lines away. Use your usual **Go Back** shortcut to
+return to the call in the diff, and **Go Forward** to revisit the definition.
+With `workbench.editor.useModal: "all"`, VS Code manages the navigation itself.
+
 Project/branch comparisons show their file tree on the left and the native diff on
 the right inside one overlay. Selecting another file reuses the right-hand pane.
 Opening a source file keeps this comparison in background tabs; **返回比较** in the
