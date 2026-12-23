@@ -1,12 +1,12 @@
 import React from "react";
 import type { Commit } from "../../../types";
-import type { CommitAction } from "../commitGraphTypes";
+import type { CommitAction, CommitLinkAction } from "../commitGraphTypes";
 import type { MenuItem } from "../shared/components/ContextMenu";
 
 type SeparatorAction = `sep-${string}`;
-type CommitMenuItem = Omit<MenuItem, "action"> & { action: CommitAction | SeparatorAction };
+type CommitMenuItem = Omit<MenuItem, "action"> & { action: CommitAction | CommitLinkAction | SeparatorAction };
 
-export function getCommitMenuItems(commit: Commit, isUnpushed: boolean, isHead = false): CommitMenuItem[] {
+export function getCommitMenuItems(commit: Commit, isUnpushed: boolean, isHead = false, hasChild = true): CommitMenuItem[] {
     const isPushed = !isUnpushed;
     const isMergeCommit = commit.parentHashes.length > 1;
 
@@ -66,6 +66,13 @@ export function getCommitMenuItems(commit: Commit, isUnpushed: boolean, isHead =
         items.push({ label: "Delete Tag...", action: "deleteTag" });
     }
 
+    items.push(
+        { separator: true, label: "", action: "sep-navigate" },
+        { label: "Go to Child Commit", action: "goToChild", hint: "←", disabled: !hasChild },
+        { label: "Go to Parent Commit", action: "goToParent", hint: "→", disabled: !commit.parentHashes.length },
+        { separator: true, label: "", action: "sep-browser" },
+        { label: "Open in Browser", action: "openInBrowser", icon: <span aria-hidden>↗</span>, disabled: isUnpushed },
+    );
     return items;
 }
 

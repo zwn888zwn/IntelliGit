@@ -105,7 +105,7 @@ describe("DiffOverlayController", () => {
         controller = new DiffOverlayController();
         await flush();
         expect(state.execute).toHaveBeenCalledWith("_workbench.diff", input.original, input.modified, "source", [
-            -4, { pinned: true },
+            -4, { pinned: true, modal: { maximized: true } },
         ]);
         expect(state.close).toHaveBeenCalledWith(source, true);
         emit();

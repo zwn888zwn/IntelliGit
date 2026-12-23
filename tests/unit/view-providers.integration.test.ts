@@ -161,6 +161,7 @@ const vscodeMock = {
         showInformationMessage,
         showTextDocument,
         showQuickPick,
+        showOpenDialog: vi.fn(),
         withProgress,
         onDidChangeActiveColorTheme: vi.fn(() => ({ dispose: vi.fn() })),
     },
@@ -413,7 +414,7 @@ describe("view providers integration", () => {
             provider.setRepositoryContext(testRepository);
             provider.resolveWebviewView(webview.view as never, {} as never, {} as never);
             await webview.send({ type: "ready" });
-            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, false);
+            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, false, {});
             const listeners = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.map(
                 (args) => (args as unknown as [(event: { affectsConfiguration: (key: string) => boolean }) => void])[0],
             );
@@ -424,16 +425,96 @@ describe("view providers integration", () => {
                     listener({ affectsConfiguration: (key) => key === "intelligit.log.showAllRefs" });
                 }
                 await vi.waitFor(() => {
-                    expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, enabled);
+                    expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, enabled, {});
                 });
                 await webview.send({ type: "filterText", text: "abc1234" });
-                expect(gitOps.findCommitsByHashPrefix).toHaveBeenLastCalledWith("abc1234", 501, undefined, enabled);
+                expect(gitOps.findCommitsByHashPrefix).toHaveBeenLastCalledWith("abc1234", 501, undefined, enabled, {});
                 await webview.send({ type: "filterText", text: "" });
             }
         } finally {
             provider.dispose();
             vscodeMock.workspace.getConfiguration.mockImplementation(originalConfiguration);
         }
+    });
+
+    it("navigates actual edges in the clicked repository and lets users cancel a merge choice", async () => {
+        const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
+        const hash = "a".repeat(40);
+        const parent = "b".repeat(40);
+        const sibling = "c".repeat(40);
+        const base = (await makeGitOpsMock().getLog())[0];
+        const entry = (root: string) => ({
+            root, info: { ...testRepository, root }, executor: { run: vi.fn(async () => "origin git@github.com:org/app.git (fetch)") },
+            gitOps: { ...makeGitOpsMock(), getBranches: vi.fn(async () => []), getLog: vi.fn(async () => [
+                ...(root === "/other" ? [{ ...base, repoRoot: root, hash, parentHashes: [parent, sibling] }] : []),
+                { ...base, repoRoot: root, hash: sibling },
+                { ...base, repoRoot: root, hash: parent },
+            ]) },
+        });
+        const entries = [entry("/repo"), entry("/other")];
+        const provider = new CommitGraphViewProvider({ fsPath: "/ext", path: "/ext" } as never,
+            entries[0].gitOps as never, () => entries as never);
+        provider.setRepositoryContext(testRepository);
+        const webview = createWebviewView();
+        provider.resolveWebviewView(webview.view as never, {} as never, {} as never);
+        await webview.send({ type: "ready" });
+        postMessageSpy.mockClear();
+        const request = { type: "commitLink", action: "goToParent", hash, repoRoot: "/other" };
+        showQuickPick.mockResolvedValueOnce(undefined);
+        await webview.send(request);
+        expect(postMessageSpy).not.toHaveBeenCalled();
+        showQuickPick.mockImplementationOnce(async items => items[1]);
+        await webview.send(request);
+        expect(postMessageSpy).toHaveBeenCalledWith({ type: "revealCommit", hash: sibling, repoRoot: "/repo" });
+        await webview.send({ ...request, hash: parent, repoRoot: "/repo", action: "goToChild" });
+        expect(postMessageSpy).toHaveBeenLastCalledWith({ type: "revealCommit", hash, repoRoot: "/other" });
+        expect(entries[1].gitOps.getLog).toHaveBeenCalledTimes(1);
+        await webview.send({ ...request, action: "openInBrowser" });
+        expect(vscodeMock.env.openExternal.mock.calls.at(-1)?.[0].toString()).toBe(`https://github.com/org/app/commit/${hash}`);
+        expect(entries[0].executor.run).not.toHaveBeenCalledWith(["remote", "-v"]);
+        provider.dispose();
+    });
+
+    it("finds a child hidden by a text filter and selects it in the unfiltered graph", async () => {
+        const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
+        const parent = { ...(await makeGitOpsMock().getLog())[0], repoRoot: "/repo" };
+        const child = { ...parent, hash: "def4567", shortHash: "def4567", parentHashes: [parent.hash] };
+        const gitOps = { ...makeGitOpsMock(), getChildHashes: vi.fn(async () => [child.hash]),
+            getLog: vi.fn(async (_limit, _branch, text) => text ? [parent] : [child, parent]) };
+        const provider = new CommitGraphViewProvider({ fsPath: "/ext", path: "/ext" } as never, gitOps as never);
+        provider.setRepositoryContext(testRepository);
+        const webview = createWebviewView();
+        provider.resolveWebviewView(webview.view as never, {} as never, {} as never);
+        await webview.send({ type: "ready" });
+        await webview.send({ type: "filterText", text: "parent" });
+        postMessageSpy.mockClear();
+        await webview.send({ type: "commitLink", action: "goToChild", hash: parent.hash, repoRoot: "/repo" });
+        expect(gitOps.getChildHashes).toHaveBeenCalledWith(parent.hash, undefined, false);
+        expect(postMessageSpy).toHaveBeenCalledWith({ type: "setFilterText", text: "" });
+        expect(postMessageSpy).toHaveBeenLastCalledWith({ type: "revealCommit", hash: child.hash, repoRoot: "/repo" });
+        provider.dispose();
+    });
+
+    it("loads a parent beyond the first page without dropping the branch filter", async () => {
+        const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
+        const base = (await makeGitOpsMock().getLog())[0];
+        const rows = Array.from({ length: 501 }, (_, i) => ({
+            ...base, repoRoot: "/repo", hash: String(i).padStart(40, "a"), parentHashes: [String(i + 1).padStart(40, "a")],
+        }));
+        const gitOps = { ...makeGitOpsMock(), getBranches: vi.fn(async () => [{ name: "main", isCurrent: true }]),
+            getLog: vi.fn(async (limit, _branch, _filter, skip) => rows.slice(skip, skip + limit)) };
+        const provider = new CommitGraphViewProvider({ fsPath: "/ext", path: "/ext" } as never, gitOps as never);
+        provider.setRepositoryContext(testRepository);
+        const webview = createWebviewView();
+        provider.resolveWebviewView(webview.view as never, {} as never, {} as never);
+        provider.setBranches(await gitOps.getBranches() as never);
+        await webview.send({ type: "ready" });
+        await webview.send({ type: "filterBranch", branch: "main" });
+        postMessageSpy.mockClear();
+        await webview.send({ type: "commitLink", action: "goToParent", hash: rows[499].hash, repoRoot: "/repo" });
+        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, "main", undefined, 500, false, {});
+        expect(postMessageSpy).toHaveBeenLastCalledWith({ type: "revealCommit", hash: rows[500].hash, repoRoot: "/repo" });
+        provider.dispose();
     });
 
     it("CommitGraphViewProvider reveals a commit by resetting filters and posting a reveal message", async () => {
@@ -697,10 +778,10 @@ describe("view providers integration", () => {
         for (const branch of ["main", "origin/feature/demo"]) {
             showQuickPick.mockResolvedValueOnce({ label: branch, branch });
             await webview.send({ type: "chooseBranchFilter" });
-            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, branch, undefined, 0, false);
+            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, branch, undefined, 0, false, {});
             expect(postMessageSpy).toHaveBeenCalledWith({ type: "setSelectedBranch", branch });
             await webview.send({ type: "loadMore" });
-            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, branch, undefined, 500, false);
+            expect(gitOps.getLog).toHaveBeenLastCalledWith(500, branch, undefined, 500, false, {});
         }
         expect(showQuickPick).toHaveBeenCalledWith(
             expect.arrayContaining([
@@ -719,8 +800,50 @@ describe("view providers integration", () => {
 
         showQuickPick.mockResolvedValueOnce({ label: "All branches", branch: null });
         await webview.send({ type: "chooseBranchFilter" });
-        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, false);
+        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, false, {});
         expect(postMessageSpy).toHaveBeenCalledWith({ type: "setSelectedBranch", branch: null });
+        provider.dispose();
+    });
+
+    it("combines history filters across projects, branch, path picker, pagination, refresh and hash search", async () => {
+        const { CommitGraphViewProvider } = await import("../../src/views/CommitGraphViewProvider");
+        const entry = (root: string) => ({
+            root, info: { root, name: root.slice(1) },
+            gitOps: {
+                ...makeGitOpsMock(), getBranches: vi.fn(async () => []),
+                getHistoryAuthors: vi.fn(async () => ["Shared <shared@test>", root.slice(1)]),
+            },
+        });
+        const repo = entry("/repo");
+        const other = entry("/other");
+        const provider = new CommitGraphViewProvider({ fsPath: "/ext", path: "/ext" } as never,
+            repo.gitOps as never, () => [repo, other] as never);
+        const view = createWebviewView();
+        provider.setRepositoryContext(testRepository);
+        provider.setBranches([{ name: "main", isCurrent: true, isRemote: false, ahead: 0, behind: 0, hash: "abc1234" }]);
+        provider.resolveWebviewView(view.view as never, {} as never, {} as never);
+        await view.send({ type: "ready" });
+        expect(repo.gitOps.getHistoryAuthors).not.toHaveBeenCalled();
+        await view.send({ type: "getHistoryAuthors" });
+        const result = postMessageSpy.mock.calls.at(-1)![0];
+        expect(result.type).toEqual("setHistoryAuthors");
+        expect(result.authors.sort()).toEqual(["Shared <shared@test>", "other", "repo"]);
+        const filters = { authors: "me", date: "7d" };
+        await view.send({ type: "filterHistory", filters });
+        expect(other.gitOps.getLog).toHaveBeenLastCalledWith(500, undefined, undefined, 0, false, filters);
+        await view.send({ type: "filterText", text: "bugfix" });
+        await view.send({ type: "filterBranch", branch: "main" });
+        expect(repo.gitOps.getLog).toHaveBeenLastCalledWith(500, "main", "bugfix", 0, false, filters);
+        vscodeMock.window.showOpenDialog.mockResolvedValueOnce([{ fsPath: "/repo/server/api" }]);
+        await view.send({ type: "chooseHistoryPath", folder: true });
+        const scoped = { ...filters, path: "server/api" };
+        expect(repo.gitOps.getLog).toHaveBeenLastCalledWith(500, "main", "bugfix", 0, false, scoped);
+        await view.send({ type: "loadMore" });
+        expect(repo.gitOps.getLog).toHaveBeenLastCalledWith(500, "main", "bugfix", 1, false, scoped);
+        await provider.refresh();
+        expect(repo.gitOps.getLog).toHaveBeenLastCalledWith(501, "main", "bugfix", 0, false, scoped);
+        await view.send({ type: "filterText", text: "abc1234" });
+        expect(repo.gitOps.findCommitsByHashPrefix).toHaveBeenLastCalledWith("abc1234", 501, "main", false, scoped);
         provider.dispose();
     });
 
@@ -749,7 +872,7 @@ describe("view providers integration", () => {
             commits: [expect.objectContaining({ hash: "feature-commit" })],
         }));
         await webview.send({ type: "loadMore" });
-        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, "feature", undefined, 1, false);
+        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, "feature", undefined, 1, false, {});
         provider.dispose();
     });
 
@@ -771,7 +894,7 @@ describe("view providers integration", () => {
         await second.send({ type: "ready" });
         expect(postMessageSpy).toHaveBeenCalledWith({ type: "setSelectedBranch", branch: "feature" });
         expect(postMessageSpy).toHaveBeenCalledWith({ type: "setFilterText", text: "fix bug" });
-        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, "feature", "fix bug", 0, false);
+        expect(gitOps.getLog).toHaveBeenLastCalledWith(500, "feature", "fix bug", 0, false, {});
         provider.dispose();
     });
 

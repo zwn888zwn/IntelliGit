@@ -7,11 +7,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { GitOps } from "../git/operations";
+import { assertGitRelativePath } from "../git/pathEncoding";
 import type {
     Branch,
     Commit,
     CommitDetail,
     GraphRefInfo,
+    HistoryFilters,
     GitTag,
     GitWorktree,
     RepositoryContextInfo,
@@ -51,6 +53,8 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
     private historyRoots: string[] | null = null;
     private currentBranch: string | null = null;
     private filterText = "";
+    private filters: HistoryFilters = {};
+    private authorsRequest = 0;
     private offset = 0;
     private loadingCommits = false;
     private webviewReady = false;
@@ -244,6 +248,9 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                             this.pipelineTimer = setTimeout(() => this.refreshPipelines(), 250);
                         }
                         break;
+                    case "commitLink":
+                        await this.followCommitLink(msg);
+                        break;
                     case "openPipeline": {
                         const url = this.pipelineLinks.get(`${msg.repoRoot}\u0000${msg.hash}`);
                         if (url) await vscode.env.openExternal(vscode.Uri.parse(url));
@@ -259,6 +266,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                         await this.sendBranches();
                         this.postToWebview({ type: "setSelectedBranch", branch: this.currentBranch });
                         this.postToWebview({ type: "setFilterText", text: this.filterText });
+                        this.postToWebview({ type: "setHistoryFilters", filters: this.filters });
                         await this.loadInitial();
                         this.postCommitDetailState();
                         if (this.pendingRevealHash) {
@@ -287,8 +295,17 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                     case "filterText":
                         await this.filterByText(msg.text);
                         break;
+                    case "getHistoryAuthors":
+                        await this.sendHistoryAuthors();
+                        break;
+                    case "chooseHistoryPath":
+                        await this.chooseHistoryPath(msg.folder);
+                        break;
+                    case "filterHistory":
+                        await this.filterHistory(msg.filters);
+                        break;
                     case "filterBranch":
-                        await this.filterByBranch(msg.branch);
+                        await this.filterByBranch(msg.branch, false);
                         break;
                     case "chooseProjectFilter":
                         await this.chooseProjectFilter();
@@ -481,6 +498,8 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         if (!repository) {
             this.currentBranch = null;
             this.filterText = "";
+            this.filters = {};
+            this.postToWebview({ type: "setHistoryFilters", filters: this.filters });
             this.offset = 0;
             this.loadingCommits = false;
             this.loadedCommits = [];
@@ -597,6 +616,52 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         this.postToWebview({ type: "setHistoryProjects", roots: this.historyRoots });
     }
 
+    private async sendHistoryAuthors(): Promise<void> {
+        const request = ++this.authorsRequest;
+        try {
+            const groups = await Promise.all(this.getHistoryRepositories().map(entry =>
+                entry.gitOps.getHistoryAuthors(this.currentBranch ?? undefined, this.showAllLogRefs)));
+            if (request !== this.authorsRequest) return;
+            const authors = [...new Set(groups.flat())].sort((a, b) => a.localeCompare(b));
+            this.postToWebview({ type: "setHistoryAuthors", authors });
+        } catch (error) {
+            if (request === this.authorsRequest) {
+                this.postToWebview({ type: "setHistoryAuthors", authors: [], error: getErrorMessage(error) });
+            }
+        }
+    }
+
+    private async chooseHistoryPath(folder: boolean): Promise<void> {
+        const roots = this.getHistoryRepositories().map(entry => entry.root);
+        if (!roots.length) return;
+        const [selected] = await vscode.window.showOpenDialog({
+            title: folder ? "Filter by folder" : "Filter by file",
+            defaultUri: vscode.Uri.file(roots.find(root => root === this.repository?.root) ?? roots[0]),
+            canSelectFiles: !folder, canSelectFolders: folder, canSelectMany: false,
+        }) ?? [];
+        if (!selected) return;
+        const root = roots.sort((a, b) => b.length - a.length).find(root => {
+            const relative = path.relative(root, selected.fsPath);
+            return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+        });
+        if (!root || !this.getHistoryRepositories().some(entry => entry.root === root)) {
+            void vscode.window.showWarningMessage("Choose a path inside a repository shown in the log.");
+            return;
+        }
+        await this.filterHistory({ ...this.filters, path: path.relative(root, selected.fsPath) || undefined });
+    }
+
+    private async filterHistory({ authors, date, path: relative }: HistoryFilters): Promise<void> {
+        const next: HistoryFilters = {};
+        if (authors === "me" || authors?.length) next.authors = authors;
+        if (date) next.date = date;
+        if (relative) next.path = assertGitRelativePath(relative);
+        this.filters = next;
+        this.pendingRevealHash = null;
+        this.postToWebview({ type: "setHistoryFilters", filters: next });
+        await this.loadInitial();
+    }
+
     private async chooseBranchFilter(): Promise<void> {
         const repositoryRoot = this.repository?.root;
         const items: Array<vscode.QuickPickItem & { branch: string | null }> = [
@@ -612,17 +677,67 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
             placeHolder: "Search branches, or choose All branches",
         });
         if (!selected || this.repository?.root !== repositoryRoot) return;
-        await this.filterByBranch(selected.branch);
+        await this.filterByBranch(selected.branch, false);
     }
 
-    async revealCommit(hash: string): Promise<void> {
+    private async followCommitLink({ action, hash, repoRoot }: Extract<CommitGraphOutbound, { type: "commitLink" }>): Promise<void> {
+        const source = this.loadedCommits.find(row => row.repoRoot === repoRoot && row.hash === hash);
+        if (!source) return;
+        const entry = this.getRepositoryEntry(repoRoot);
+        if (action === "openInBrowser") {
+            const url = await this.pipelines.commitUrl(entry, hash);
+            if (!url) {
+                void vscode.window.showInformationMessage("No GitHub or GitLab remote found for this commit.");
+            } else if (!await vscode.env.openExternal(vscode.Uri.parse(url))) {
+                void vscode.window.showWarningMessage("Could not open the commit in your browser.");
+            }
+            return;
+        }
+
+        const requestId = this.requestSeq;
+        // Shared histories have one row per hash, possibly owned by another visible repository.
+        const rows = this.loadedCommits;
+        const parent = action === "goToParent";
+        // Git's --date-order lists every child before its parents, even across pages.
+        // A text/hash search can omit those rows, so consult the underlying history then.
+        const targets = parent ? source.parentHashes : this.filterText || Object.keys(this.filters).length
+            ? await entry.gitOps.getChildHashes(hash, this.currentBranch ?? undefined, this.showAllLogRefs)
+            : rows.filter(row => row.parentHashes.includes(hash)).map(row => row.hash);
+        if (this.requestSeq !== requestId) return;
+        if (!targets.length) {
+            void vscode.window.showInformationMessage(`No ${parent ? "parent" : "child"} commit in this history.`);
+            return;
+        }
+        const choices = targets.map(target => {
+            const commit = rows.find(row => row.hash === target);
+            return { label: commit?.message || target.slice(0, 8), description: commit?.shortHash, hash: target };
+        });
+        const choice = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices, {
+            title: parent ? "Go to Parent Commit" : "Go to Child Commit",
+        });
+        if (!choice || this.requestSeq !== requestId) return;
+        const target = rows.find(row => row.hash === choice.hash);
+        if (target) {
+            this.postToWebview({ type: "revealCommit", hash: target.hash, repoRoot: target.repoRoot });
+        } else {
+            await this.revealCommit(choice.hash, true);
+        }
+    }
+
+    async revealCommit(hash: string, keepBranch = false): Promise<void> {
         this.pendingRevealHash = hash;
         if (!this.webviewReady) return;
 
         const requestId = ++this.requestSeq;
-        this.currentBranch = null;
+        if (!keepBranch) {
+            this.currentBranch = null;
+            this.postToWebview({ type: "setSelectedBranch", branch: null });
+        }
         this.filterText = "";
-        this.postToWebview({ type: "setSelectedBranch", branch: null });
+        if (Object.keys(this.filters).length) {
+            this.filters = {};
+            this.postToWebview({ type: "setHistoryFilters", filters: this.filters });
+        }
         this.postToWebview({ type: "setFilterText", text: "" });
 
         this.loadingCommits = true;
@@ -652,10 +767,13 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                 return;
             }
 
-            this.postToWebview({ type: "revealCommit", hash: foundCommit.hash });
-            if (this.pendingRevealHash === hash) {
-                this.pendingRevealHash = null;
+            if (this.pendingRevealHash === hash) this.pendingRevealHash = null;
+            if (keepBranch) {
+                // Use the same selection and detail request ordering as a row click.
+                this.postToWebview({ type: "revealCommit", hash: foundCommit.hash, repoRoot: foundCommit.repoRoot });
+                return;
             }
+            this.postToWebview({ type: "revealCommit", hash: foundCommit.hash });
 
             try {
                 const detail = foundCommit.repoRoot
@@ -885,13 +1003,6 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         hash: string,
         requestId: number,
     ): Promise<{ commits: Commit[]; hasMore: boolean }> {
-        if (this.currentBranch) {
-            const commits = await this.loadPage(0);
-            return {
-                commits,
-                hasMore: commits.length >= this.PAGE_SIZE,
-            };
-        }
         const commits: Commit[] = [];
         let skip = 0;
 
@@ -926,7 +1037,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                 this.currentBranch ?? undefined,
                 this.filterText || undefined,
                 0,
-                this.showAllLogRefs,
+                this.showAllLogRefs, this.filters,
             );
             return {
                 commits: commits.slice(0, limit),
@@ -936,7 +1047,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
 
         const pages = await Promise.all(
             this.getHistoryRepositories().map(async (entry) =>
-                entry.gitOps.getLog(limit + 1, undefined, this.filterText || undefined, 0, this.showAllLogRefs),
+                entry.gitOps.getLog(limit + 1, undefined, this.filterText || undefined, 0, this.showAllLogRefs, this.filters),
             ),
         );
 
@@ -982,7 +1093,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                     this.currentBranch ?? undefined,
                     this.filterText || undefined,
                     skip,
-                    this.showAllLogRefs,
+                    this.showAllLogRefs, this.filters,
                 ),
             );
         }
@@ -994,7 +1105,7 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
                     undefined,
                     this.filterText || undefined,
                     0,
-                    this.showAllLogRefs,
+                    this.showAllLogRefs, this.filters,
                 ),
             ),
         );
@@ -1028,13 +1139,13 @@ export class CommitGraphViewProvider implements vscode.WebviewViewProvider {
         if (this.currentBranch) {
             if (!this.repository) return [];
             return this.decorateCommitsWithGraphRefs(
-                await this.gitOps.findCommitsByHashPrefix(hashPrefix, limit + 1, this.currentBranch, this.showAllLogRefs),
+                await this.gitOps.findCommitsByHashPrefix(hashPrefix, limit + 1, this.currentBranch, this.showAllLogRefs, this.filters),
             );
         }
 
         const pages = await Promise.all(
             this.getHistoryRepositories().map((entry) =>
-                entry.gitOps.findCommitsByHashPrefix(hashPrefix, limit + 1, undefined, this.showAllLogRefs),
+                entry.gitOps.findCommitsByHashPrefix(hashPrefix, limit + 1, undefined, this.showAllLogRefs, this.filters),
             ),
         );
 

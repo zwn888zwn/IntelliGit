@@ -17,6 +17,7 @@ import type {
     CommitDetail,
     GitTag,
     GitWorktree,
+    HistoryFilters,
     PipelineStatus,
     RepositoryContextInfo,
     ThemeFolderIconMap,
@@ -139,6 +140,9 @@ function App(): React.ReactElement {
     const [filteredBranch, setFilteredBranch] = useState<string | null>(null);
     const [hasMore, setHasMore] = useState(false);
     const [filterText, setFilterText] = useState("");
+    const [filters, setFilters] = useState<HistoryFilters>({});
+    const [authors, setAuthors] = useState<string[]>();
+    const [authorsError, setAuthorsError] = useState<string>();
     const [selectedDetail, setSelectedDetail] = useState<CommitDetail | null>(null);
     const [branchFolderIcon, setBranchFolderIcon] = useState<ThemeTreeIcon | undefined>(undefined);
     const [branchFolderExpandedIcon, setBranchFolderExpandedIcon] = useState<
@@ -361,6 +365,16 @@ function App(): React.ReactElement {
                     pendingScrollToTop.current = true;
                     setSelectedBranch(data.branch ?? null);
                     break;
+                case "setHistoryAuthors":
+                    setAuthors(data.authors);
+                    setAuthorsError(data.error);
+                    break;
+                case "setHistoryFilters":
+                    setFilters(data.filters);
+                    pendingRevealHash.current = null;
+                    setRevealHash(null);
+                    pendingScrollToTop.current = true;
+                    break;
                 case "setFilterText":
                     setFilterText(data.text);
                     break;
@@ -436,6 +450,9 @@ function App(): React.ReactElement {
                     pendingRevealHash.current = null;
                     selectedHashRef.current = data.hash;
                     setSelectedHash(data.hash);
+                    if (data.repoRoot) {
+                        vscode.postMessage({ type: "selectCommit", hash: data.hash, repoRoot: data.repoRoot });
+                    }
                     setRevealHash(data.hash);
                     break;
                 case "loadError":
@@ -495,11 +512,11 @@ function App(): React.ReactElement {
 
     const handleFilterText = useCallback((text: string) => {
         setFilterText(text);
-        if (text.length >= 3 || text.length === 0) {
-            loadingMore.current = false;
-            vscode.postMessage({ type: "filterText", text });
-        }
-    }, []);
+        if (text.length > 0 && text.length < 3 && filterText.length < 3) return;
+        loadingMore.current = false;
+        pendingScrollToTop.current = true;
+        vscode.postMessage({ type: "filterText", text: text.length < 3 ? "" : text });
+    }, [filterText]);
 
     const handleLoadMore = useCallback(() => {
         if (loadingMore.current) return;
@@ -681,14 +698,24 @@ function App(): React.ReactElement {
                             selectedBranch={filteredBranch}
                             historyRoots={historyRoots}
                             onChooseProjectFilter={() => vscode.postMessage({ type: "chooseProjectFilter" })}
-                            onChooseBranchFilter={() => vscode.postMessage({ type: "chooseBranchFilter" })}
-                            onClearBranchFilter={() => handleSelectBranch(null)}
+                            history={{
+                                branches, branch: filteredBranch, filters, authors, error: authorsError,
+                                send: message => {
+                                    if (message.type === "getHistoryAuthors") {
+                                        setAuthors(undefined);
+                                        setAuthorsError(undefined);
+                                    }
+                                    vscode.postMessage(message);
+                                },
+                            }}
                             repoRailExpanded={repoRailExpanded}
                             onToggleRepoRail={() => setRepoRailExpanded((value) => !value)}
                             onSelectCommit={handleSelectCommit}
                             onRevealCommit={handleRevealCommit}
                             onFilterText={handleFilterText}
                             onLoadMore={handleLoadMore}
+                            onCommitLink={(action, { hash, repoRoot }) =>
+                                vscode.postMessage({ type: "commitLink", action, hash, repoRoot })}
                             onCommitAction={handleCommitAction}
                         />
                     </div>

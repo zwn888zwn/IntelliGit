@@ -336,6 +336,13 @@ exports.run = async () => {
         assert(vscode.window.tabGroups.all.some((group) => group.tabs.some((tab) => tab.input instanceof vscode.TabInputWebview)));
         await until(() => dimensions?.height > 300, "webview fills its modal group instead of the unanchored 300x150 rectangle");
 
+        const maximizedHeight = dimensions.height;
+        await vscode.commands.executeCommand("workbench.action.toggleModalEditorMaximized");
+        await until(() => dimensions?.height < maximizedHeight, "restoring the maximized overlay makes it smaller");
+        console.log(`PASS: comparison overlay maximized ${maximizedHeight}px vs restored ${dimensions.height}px`);
+        await vscode.commands.executeCommand("workbench.action.toggleModalEditorMaximized");
+        await until(() => dimensions?.height === maximizedHeight, "maximize returns to the original overlay height");
+
         const another = vscode.Uri.file(path.join(workspace, "another.go"));
         await fs.writeFile(another.fsPath, "package main\n// another file\n");
         await comparison.openDiff(original, another, "Compare another");

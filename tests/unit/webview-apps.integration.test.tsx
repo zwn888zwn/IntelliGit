@@ -1164,6 +1164,9 @@ describe("CommitGraphApp integration", () => {
         await flush();
         expect(document.querySelector('[aria-label="Filter commits by branch"]')?.textContent).toContain("features/right-click-context");
         fireClick(document.querySelector('button[aria-label="Filter commits by branch"]'));
+        const picker = document.querySelector('[aria-label="Filter by branch"]');
+        expect(picker?.querySelector("input")).toBeTruthy();
+        fireClick(Array.from(picker!.querySelectorAll("button")).find(button => button.textContent === "Choose…")!);
         expect(vscode.postMessage).toHaveBeenCalledWith({ type: "chooseBranchFilter" });
         expect(vscode.postMessage).not.toHaveBeenCalledWith(
             expect.objectContaining({ type: "selectCommit" }),

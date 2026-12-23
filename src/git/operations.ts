@@ -12,6 +12,7 @@ import type {
     CommitDetail,
     CommitFile,
     GitBlameLine,
+    HistoryFilters,
     ProjectComparisonFile,
     ProjectComparisonTarget,
     WorkingFile,
@@ -197,12 +198,28 @@ export class GitOps {
             .sort((a, b) => a.name.localeCompare(b.name));
     }
 
+    private historyRefs(branch?: string, showAllRefs = false): string[] {
+        if (branch) return [branch];
+        // Keep tool checkpoints out of normal history, including detached HEAD.
+        // Ignore a missing HEAD so repositories without commits return no rows.
+        return showAllRefs ? ["--all"] : ["--branches", "--remotes", "--tags", "--ignore-missing", "HEAD"];
+    }
+
+    async getHistoryAuthors(branch?: string, showAllRefs = false): Promise<string[]> {
+        // Group by the same raw identity as the log, even when .mailmap is present.
+        const result = await this.executor.run([
+            "shortlog", "-s", "--group=format:%an <%ae>", ...this.historyRefs(branch, showAllRefs), "--",
+        ]);
+        return result.split("\n").map(row => row.replace(/^\s*\d+\t/, "").trim()).filter(Boolean);
+    }
+
     async getLog(
         maxCount: number = 500,
         branch?: string,
         filterText?: string,
         skip: number = 0,
         showAllRefs: boolean = false,
+        filters: HistoryFilters = {},
     ): Promise<Commit[]> {
         const format =
             ["%H", "%h", "%s", "%an", "%ae", "%cI", "%P", "%D"].join(FIELD_SEP) + RECORD_SEP;
@@ -212,23 +229,41 @@ export class GitOps {
             args.push(`--skip=${skip}`);
         }
 
-        if (branch) {
-            args.push(branch);
-        } else if (showAllRefs) {
-            args.push("--all");
-        } else {
-            // Keep tool checkpoints out of normal history, including detached HEAD.
-            // Ignore a missing HEAD so repositories without commits return no rows.
-            args.push("--branches", "--remotes", "--tags", "--ignore-missing", "HEAD");
-        }
+        args.push(...this.historyRefs(branch, showAllRefs));
 
-        if (filterText) {
-            // Use --fixed-strings to treat the filter as a literal string,
-            // preventing ReDoS via git's regex engine on user input.
-            args.push(`--grep=${filterText}`, "-i", "--fixed-strings");
+        let authors = filters.authors;
+        if (authors === "me") {
+            // Resolve in this checkout, not in the extension process or the first workspace folder.
+            const identity = await this.executor.run(["var", "GIT_AUTHOR_IDENT"]);
+            const email = identity.match(/<[^<>]+>/)?.[0];
+            if (!email) throw new Error("Git has no author email configured for this repository.");
+            authors = [email];
         }
+        for (const author of authors ?? []) args.push(`--author=${author}`);
+        if (filterText) args.push(`--grep=${filterText}`, "-i");
+        if (filterText || authors?.length) args.push("--fixed-strings");
+
+        const date = filters.date;
+        if (typeof date === "string") {
+            const since = { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "1y": "1 year" }[date];
+            args.push(`--since-as-filter=${since} ago`);
+        } else if (date) {
+            // Bound local calendar days inclusively, including days with a DST transition.
+            if (date.from) args.push(`--since-as-filter=${date.from}T00:00:00`);
+            if (date.to) args.push(`--until=${date.to}T23:59:59`);
+        }
+        if (filters.path) args.push("--", `:(top,literal)${assertGitRelativePath(filters.path)}`);
 
         return this.parseCommitLog(await this.executor.run(args));
+    }
+
+    async getChildHashes(hash: string, branch?: string, showAllRefs = false): Promise<string[]> {
+        const refs = this.historyRefs(branch, showAllRefs);
+        const output = await this.executor.run(["rev-list", "--parents", "--ancestry-path", ...refs, `^${hash}`, "--"]);
+        return output.split("\n").flatMap(line => {
+            const [child, ...parents] = line.split(" ");
+            return parents.includes(hash) ? [child] : [];
+        });
     }
 
     async findCommitsByHashPrefix(
@@ -236,6 +271,7 @@ export class GitOps {
         maxCount: number = 500,
         branch?: string,
         showAllRefs: boolean = false,
+        filters: HistoryFilters = {},
     ): Promise<Commit[]> {
         const normalizedPrefix = hashPrefix.trim().toLowerCase();
         if (!normalizedPrefix) return [];
@@ -245,7 +281,7 @@ export class GitOps {
         let skip = 0;
 
         while (matches.length < maxCount) {
-            const page = await this.getLog(pageSize, branch, undefined, skip, showAllRefs);
+            const page = await this.getLog(pageSize, branch, undefined, skip, showAllRefs, filters);
             if (page.length === 0) break;
 
             for (const commit of page) {

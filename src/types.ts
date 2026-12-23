@@ -81,6 +81,12 @@ export interface PipelineStatus {
     url?: string;
 }
 
+export interface HistoryFilters {
+    authors?: "me" | string[];
+    date?: "24h" | "7d" | "30d" | "1y" | { from?: string; to?: string };
+    path?: string;
+}
+
 export interface Commit {
     repoId: string;
     repoRoot: string;

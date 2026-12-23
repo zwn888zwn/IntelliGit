@@ -202,7 +202,7 @@ describe("commit menu", () => {
         const disabledActions = items
             .filter((item) => !item.separator && item.disabled)
             .map((item) => item.action);
-        expect(disabledActions).toEqual([]);
+        expect(disabledActions).toEqual(["openInBrowser"]);
     });
 
     it("keeps checkout revision action in commit menu", () => {

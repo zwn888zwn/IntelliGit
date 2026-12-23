@@ -34,6 +34,28 @@ describe("pipeline remote matching", () => {
     });
 });
 
+describe("commit URLs", () => {
+    const hash = "a".repeat(40);
+    it("handles SSH, nested projects and HTTP credentials without a CI token", async () => {
+        const service = new PipelineService();
+        expect(await service.commitUrl(repository("git@github.com:org/repo.git"), hash)).toBe(`https://github.com/org/repo/commit/${hash}`);
+        expect(await service.commitUrl(repository("https://me:secret@gitlab.com/team/sub/repo.git"), hash))
+            .toBe(`https://gitlab.com/team/sub/repo/-/commit/${hash}`);
+        expect(await service.commitUrl(repository("/tmp/local.git"), hash)).toBeUndefined();
+        expect(await service.commitUrl(repository(), "../settings")).toBeUndefined();
+    });
+
+    it("chooses the remote containing the commit and respects GitLab's configured base path", async () => {
+        const service = new PipelineService();
+        service.configure([{ ...gitlab, url: gitlab.url + "/gitlab" }]);
+        const entry = repository();
+        vi.mocked(entry.executor.run)
+            .mockResolvedValueOnce("origin git@github.com:me/fork.git (fetch)\nupstream git@gitlab.example.test:team/project.git (fetch)")
+            .mockResolvedValueOnce("refs/remotes/upstream/main\n");
+        expect(await service.commitUrl(entry, hash)).toBe(`https://gitlab.example.test/gitlab/team/project/-/commit/${hash}`);
+    });
+});
+
 describe("pipeline scanning", () => {
     it("does not contact unconfigured hosts or hosts without tokens", async () => {
         const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);

@@ -20,8 +20,9 @@ const commits: Commit[] = hashes.map((hash, index) => ({
     repoId: "repo",
 }));
 
-function setup() {
+function setup(unpushed = hashes) {
     const action = vi.fn();
+    const link = vi.fn();
     function List() {
         const [selected, setSelected] = useState<string | null>(null);
         return (
@@ -33,7 +34,7 @@ function setup() {
                 currentCommitRefs={[{ repoRoot: "/repo", hash: hashes[0] }]}
                 filterText=""
                 hasMore={false}
-                unpushedHashes={new Set(hashes)}
+                unpushedHashes={new Set(unpushed)}
                 selectedBranch={null}
                 repoRailExpanded={false}
                 onToggleRepoRail={() => {}}
@@ -41,6 +42,7 @@ function setup() {
                 onFilterText={() => {}}
                 onLoadMore={() => {}}
                 onCommitAction={action}
+                onCommitLink={link}
             />
         );
     }
@@ -60,8 +62,39 @@ function setup() {
             item.textContent?.includes("Squash"),
         );
     };
-    return { action, rows, click, menu, container };
+    return { action, link, rows, click, menu, container };
 }
+
+describe("commit navigation", () => {
+    it.each([
+        ["Go to Child Commit", "goToChild"],
+        ["Go to Parent Commit", "goToParent"],
+        ["Open in Browser", "openInBrowser"],
+    ])("sends %s for the right-clicked row", (label, action) => {
+        const list = setup([]);
+        list.menu(1);
+        const item = Array.from(document.querySelectorAll("[role=menuitem]")).find(el => el.textContent?.includes(label));
+        act(() => (item as HTMLElement).click());
+        expect(list.link).toHaveBeenCalledWith(action, commits[1]);
+        expect(list.action).not.toHaveBeenCalled();
+    });
+
+    it("limits left/right navigation to a single selected row in the log", () => {
+        const list = setup();
+        const viewport = list.container.querySelector('[data-testid="commit-list-viewport"]')!;
+        const press = (key: string, target = viewport) =>
+            act(() => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })));
+        list.click(0);
+        press("ArrowLeft");
+        list.click(1);
+        press("ArrowLeft");
+        press("ArrowRight");
+        press("ArrowRight", list.container.querySelector("input")!);
+        list.click(2, { shiftKey: true });
+        press("ArrowRight");
+        expect(list.link.mock.calls).toEqual([["goToChild", commits[1]], ["goToParent", commits[1]]]);
+    });
+});
 
 describe("commit multi-selection", () => {
     it("selects a range with Shift and sends all hashes when squashing", () => {

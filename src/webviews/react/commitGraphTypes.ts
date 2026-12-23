@@ -8,6 +8,7 @@ import type {
     CommitDetail,
     GitTag,
     GitWorktree,
+    HistoryFilters,
     PipelineStatus,
     RepositoryContextInfo,
     ThemeFolderIconMap,
@@ -61,6 +62,7 @@ export const COMMIT_ACTION_VALUES = [
 
 export type BranchAction = (typeof BRANCH_ACTION_VALUES)[number];
 export type BranchPopupAction = (typeof BRANCH_POPUP_ACTION_VALUES)[number];
+export type CommitLinkAction = "goToChild" | "goToParent" | "openInBrowser";
 export type CommitAction = (typeof COMMIT_ACTION_VALUES)[number];
 
 export interface OpenWorktreeDialogPayload {
@@ -145,10 +147,14 @@ export type CommitGraphOutbound =
     | { type: "getTrackingPreview"; repoRoot: string; branchName: string; requestId: number }
     | { type: "setPipelineCommits"; commits: Array<{ repoRoot: string; hash: string }> }
     | { type: "openPipeline"; repoRoot: string; hash: string }
+    | { type: "commitLink"; action: CommitLinkAction; repoRoot: string; hash: string }
     | { type: "ready" }
     | { type: "selectCommit"; hash: string; repoRoot: string }
     | { type: "revealCommit"; hash: string }
     | { type: "filterText"; text: string }
+    | { type: "filterHistory"; filters: HistoryFilters }
+    | { type: "getHistoryAuthors" }
+    | { type: "chooseHistoryPath"; folder: boolean }
     | { type: "loadMore" }
     | { type: "filterBranch"; branch: string | null }
     | { type: "chooseProjectFilter" }
@@ -210,6 +216,8 @@ export type CommitGraphInbound =
     | { type: "setRepositoryContext"; repository: RepositoryContextInfo | null }
     | { type: "setSelectedBranch"; branch: string | null }
     | { type: "setFilterText"; text: string }
+    | { type: "setHistoryFilters"; filters: HistoryFilters }
+    | { type: "setHistoryAuthors"; authors: string[]; error?: string }
     | { type: "openBranchPopup" }
     | { type: "openWorktreesDialog"; repoRoot?: string; groups?: WorktreeGroups }
     | { type: "openBatchWorktrees"; id: number; repos: BatchWorktreeRepo[]; selectedRoots?: string[] }
@@ -228,7 +236,7 @@ export type CommitGraphInbound =
           folderIconsByName?: ThemeFolderIconMap;
           iconFonts?: ThemeIconFont[];
       }
-    | { type: "revealCommit"; hash: string }
+    | { type: "revealCommit"; hash: string; repoRoot?: string }
     | { type: "clearCommitDetail" }
     | { type: "loadError"; message: string }
     | { type: "error"; message: string };

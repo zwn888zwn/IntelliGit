@@ -3,6 +3,8 @@ import * as path from "path";
 
 const OPEN_DIFF = "_workbench.diff";
 const MODAL_GROUP = -4;
+// Request the initial size directly. Toggling after opening would shrink an already maximized diff.
+const DIFF_MODAL = { maximized: true };
 let activeController: DiffOverlayController | undefined;
 const returnOrigins = new WeakMap<vscode.Tab, vscode.Tab>();
 
@@ -166,7 +168,7 @@ export class DiffOverlayController implements vscode.Disposable {
             // anchor inside that later DOM subtree (VS Code 1.144). Build the modal
             // first, then recreate the webview so its overlay follows its anchor.
             await vscode.commands.executeCommand("_workbench.open", placeholderUri, [MODAL_GROUP, {
-                preserveFocus: true, inactive: true,
+                preserveFocus: true, inactive: true, modal: DIFF_MODAL,
             }]);
             const left = groups.all.find((group) => !before.has(group));
             const placeholder = left?.tabs.find((tab) => tab.input instanceof vscode.TabInputText &&
@@ -516,7 +518,8 @@ export class DiffOverlayController implements vscode.Disposable {
             const pos = options.position;
             const selection = pos && { startLineNumber: pos.line + 1, startColumn: pos.character + 1 };
             await vscode.commands.executeCommand(OPEN_DIFF, original, modified, title, [
-                MODAL_GROUP, useNativeViewer ? { pinned: true } : { pinned: true, override: "default", selection },
+                MODAL_GROUP,
+                { pinned: true, modal: DIFF_MODAL, ...(!useNativeViewer && { override: "default", selection }) },
             ]);
         } catch (error) {
             this.moving = false;
@@ -564,11 +567,10 @@ export class DiffOverlayController implements vscode.Disposable {
         this.mainGroup = source.group;
         this.moving = true;
         try {
-            // Leave size, position and maximization to the native modal defaults.
             // Keep the original URIs and shared dirty documents/undo history.
             await vscode.commands.executeCommand(OPEN_DIFF, input.original, input.modified, source.label, [
                 MODAL_GROUP,
-                { pinned: true },
+                { pinned: true, modal: DIFF_MODAL },
             ]);
             if (this.disposed) return;
             // The open command can resolve before the extension host sees the new

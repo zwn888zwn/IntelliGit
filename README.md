@@ -71,9 +71,11 @@ Why this helps:
 ### 2) Commit Graph and History (Bottom Panel)
 
 - Three-pane layout: branch column, commit list/graph, and commit detail pane
-- Click **Branch: All branches** above the commit list to search for a local or remote branch and filter its history. Click the **×** beside an active branch filter to return to **All branches**. Clicking a branch in the left column locates its tip in the full graph.
+- Use **All branches** above the graph to search local and remote branches. Clicking a branch in the left column locates its tip in the full graph.
+- Combine **Author**, **Date** and **Path** with a text or hash search. **Me** uses each repository’s Git author email. Choose **Select multiple…** to include several authors.
+- Date ranges include both dates in local time and use the commit timestamp shown in the graph. Enter a repository-relative file or folder to include historical paths, or browse for an existing path. The same relative path applies to all selected repositories.
+- Click **×** to clear a single filter. Jumping to a commit outside the filtered results clears the filters needed to reveal the history.
 - Canvas-based lane graph with infinite scroll pagination for large histories
-- Text/hash search and branch filter
 - Selected commit shows changed files, file stats, and commit metadata
 
 By default, history includes local branches, remote branches, tags, and HEAD.

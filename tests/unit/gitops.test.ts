@@ -343,6 +343,77 @@ describe("GitOps", () => {
         });
     });
 
+    it("finds direct children across forks and merges within the selected refs", async () => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-children-"));
+        const executor = new GitExecutor(root);
+        const ops = new GitOps(executor);
+        try {
+            await executor.run(["init", "-q", "-b", "main"]);
+            const tree = (await executor.run(["write-tree"])).trim();
+            const commit = async (name: string, ...parents: string[]) => (await executor.run([
+                "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit-tree", tree, "-m", name, ...parents.flatMap(hash => ["-p", hash]),
+            ])).trim();
+            const base = await commit("base");
+            const left = await commit("left", base);
+            const right = await commit("right", base);
+            const merge = await commit("merge", left, right);
+            const hidden = await commit("hidden", base);
+            await executor.run(["update-ref", "refs/heads/main", merge]);
+            await executor.run(["update-ref", "refs/heads/topic", left]);
+            await executor.run(["update-ref", "refs/agents/test", hidden]);
+            expect((await ops.getChildHashes(base)).sort()).toEqual([left, right].sort());
+            expect(await ops.getChildHashes(base, "topic")).toEqual([left]);
+            expect(await ops.getChildHashes(base, undefined, true)).toContain(hidden);
+            expect(await ops.getChildHashes(right)).toEqual([merge]);
+            expect(await ops.getChildHashes(merge)).toEqual([]);
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it("filters real history by raw author, local committer date, literal path, message and hash before pagination", async () => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-filter-"));
+        const executor = new GitExecutor(root);
+        const ops = new GitOps(executor);
+        try {
+            await executor.run(["init", "-q", "-b", "main"]);
+            await executor.run(["config", "user.email", "me@example.test"]);
+            await executor.run(["config", "user.name", "Me"]);
+            const file = "src/foo[1].go";
+            await fs.promises.mkdir(path.join(root, "src"));
+            const other = "Other (dev) <dev+test@example.test>";
+            const save = async (day: string, message: string, target = file, author = "Me <me@example.test>") => {
+                await fs.promises.writeFile(path.join(root, target), message);
+                await executor.run(["--literal-pathspecs", "add", "--", target]);
+                await executor.runWithStderr(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+                    "commit", "-qm", message, "--author=" + author], undefined, { GIT_COMMITTER_DATE: day });
+            };
+            await save("2025-03-07T23:59:59", "fix: before");
+            await save("2025-03-08T00:00:00", "fix: first");
+            await save("2025-03-08T01:00:00", "fix: different author", file, other);
+            await save("2025-03-08T02:00:00", "fix: different path", "src/foo1.go");
+            await save("2025-03-08T23:59:59", "fix: last");
+            await save("2025-03-09T00:00:00", "fix: tomorrow");
+            expect((await ops.getHistoryAuthors()).sort()).toEqual(["Me <me@example.test>", other]);
+            const date = { from: "2025-03-08", to: "2025-03-08" };
+            const filters = { authors: "me" as const, date, path: file };
+            const rows = await ops.getLog(10, "main", "FIX", 0, false, filters);
+            expect(rows.map(c => c.message)).toEqual(["fix: last", "fix: first"]);
+            expect(await ops.getLog(1, "main", "fix", 1, false, filters)).toEqual(rows.slice(1));
+            expect(await ops.findCommitsByHashPrefix(rows[0].shortHash, 10, undefined, false, filters)).toEqual(rows.slice(0, 1));
+            expect(await ops.findCommitsByHashPrefix(rows[0].shortHash, 10, undefined, false, { authors: [other] })).toEqual([]);
+            expect(await ops.getLog(10, undefined, "first", 0, false, { authors: [other] })).toEqual([]);
+            expect(await ops.getLog(10, undefined, undefined, 0, false, { authors: [other], date })).toHaveLength(1);
+            expect(await ops.getLog(10, undefined, undefined, 0, false, {
+                authors: [other, "Me <me@example.test>"], date, path: "src",
+            })).toHaveLength(4);
+            await expect(ops.getLog(10, undefined, undefined, 0, false, { path: "../outside" })).rejects.toThrow();
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
+    });
+
     describe("getLog", () => {
         it("limits history to normal refs by default and includes checkpoints only when enabled", async () => {
             const repoRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "intelligit-log-"));

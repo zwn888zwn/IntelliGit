@@ -5,15 +5,16 @@ import { TooltipSurface, useTooltipDelay } from "./shared/TooltipSurface";
 // Includes text search and a branch-filter picker in the toolbar.
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { LuChevronDown, LuFolderGit2, LuGitBranch, LuPanelLeftClose, LuPanelLeftOpen, LuSearch, LuX } from "react-icons/lu";
+import { LuChevronDown, LuFolderGit2, LuPanelLeftClose, LuPanelLeftOpen, LuSearch, LuX } from "react-icons/lu";
 import type { Commit, PipelineStatus, RepositoryContextInfo } from "../../types";
 import { computeGraph, LANE_WIDTH, ROW_HEIGHT } from "./graph";
 import { ContextMenu } from "./shared/components/ContextMenu";
+import { HistoryFilterBar, type HistoryFilterProps } from "./commit-list/HistoryFilters";
 import { getCommitMenuItems } from "./commit-list/commitMenu";
 import { PANEL_SURFACE } from "./shared/panelStyles";
 import { CommitRow } from "./commit-list/CommitRow";
 import { useCommitGraphCanvas } from "./commit-list/useCommitGraphCanvas";
-import { isCommitAction, type CommitAction } from "./commitGraphTypes";
+import { isCommitAction, type CommitAction, type CommitLinkAction } from "./commitGraphTypes";
 import {
     AUTHOR_COL_WIDTH,
     BRANCH_SCOPE_STYLE,
@@ -66,11 +67,11 @@ interface Props {
     selectedBranch: string | null;
     historyRoots?: string[] | null;
     onChooseProjectFilter?: () => void;
-    onChooseBranchFilter?: () => void;
-    onClearBranchFilter?: () => void;
+    history?: HistoryFilterProps;
     repoRailExpanded: boolean;
     onToggleRepoRail: () => void;
     onSelectCommit: (hash: string) => void;
+    onCommitLink: (action: CommitLinkAction, commit: Commit) => void;
     onRevealCommit?: (hash: string) => void;
     onFilterText: (text: string) => void;
     onLoadMore: () => void | Promise<void>;
@@ -94,8 +95,7 @@ export function CommitList({
     selectedBranch,
     historyRoots = null,
     onChooseProjectFilter,
-    onChooseBranchFilter,
-    onClearBranchFilter,
+    history,
     repoRailExpanded,
     onToggleRepoRail,
     onSelectCommit,
@@ -103,6 +103,7 @@ export function CommitList({
     onFilterText,
     onLoadMore,
     onCommitAction,
+    onCommitLink,
 }: Props): React.ReactElement {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const viewportRef = useRef<HTMLDivElement>(null);
@@ -277,6 +278,9 @@ export function CommitList({
     );
 
     const selectedCommits = orderedCommits.filter((commit) => selection?.includes(commit.hash));
+    const activeCommit = selectedHash ? commitByHash.get(selectedHash) : undefined;
+    const filtered = Boolean(filterText || (history && Object.keys(history.filters).length));
+    const hasChild = (commit: Commit) => filtered || commits.some(row => row.parentHashes.includes(commit.hash));
     const squashHashes = new Set(selectedCommits.map((commit) => commit.hash));
     const selectedHead = currentCommitRefs.find((ref) =>
         selectedCommits.some(
@@ -350,6 +354,11 @@ export function CommitList({
     const handleContextMenuAction = useCallback(
         (action: string) => {
             if (!contextMenu) return;
+            if (action === "goToChild" || action === "goToParent" || action === "openInBrowser") {
+                if (action !== "openInBrowser") viewportRef.current?.focus({ preventScroll: true });
+                onCommitLink(action, contextMenu.commit);
+                return;
+            }
             if (!isCommitAction(action)) return;
             onCommitAction(
                 action,
@@ -359,7 +368,7 @@ export function CommitList({
                     : undefined,
             );
         },
-        [contextMenu, onCommitAction, selectedCommits],
+        [contextMenu, onCommitAction, onCommitLink, selectedCommits],
     );
 
     const maybeLoadMore = useCallback(
@@ -441,8 +450,14 @@ export function CommitList({
         setScrollTop(0);
     }, [scrollToTopSignal]);
 
+    const lastRevealed = useRef<string | null>(null);
     useEffect(() => {
-        if (!revealHash) return;
+        if (!revealHash) {
+            lastRevealed.current = null;
+            return;
+        }
+        // Appending a page must not pull the viewport back to the previous jump.
+        if (lastRevealed.current === revealHash) return;
         const viewport = viewportRef.current;
         if (!viewport) return;
         const index = orderedCommits.findIndex((commit) => commit.hash === revealHash);
@@ -452,18 +467,19 @@ export function CommitList({
             index === 0
                 ? 0
                 : Math.max(0, index * ROW_HEIGHT - (viewport.clientHeight - ROW_HEIGHT) / 2);
+        lastRevealed.current = revealHash;
         viewport.scrollTop = targetTop;
-        setScrollTop(targetTop);
+        setScrollTop(viewport.scrollTop);
     }, [orderedCommits, revealHash]);
 
     return (
-        <div style={ROOT_STYLE}>
+        <div style={{ ...ROOT_STYLE, container: "history / inline-size" }}>
             <style>{`@keyframes intelligit-pipeline-spin { to { transform: rotate(360deg); } }
                 .intelligit-pipeline-running { animation: intelligit-pipeline-spin 1s linear infinite; }
                 @media (prefers-reduced-motion: reduce) { .intelligit-pipeline-running { animation: none; } }`}</style>
-            <div style={FILTER_BAR_STYLE}>
+            <div className="ig-log-toolbar" style={FILTER_BAR_STYLE}>
                 {hasRepositoryRail && onChooseProjectFilter ? (
-                    <button type="button" aria-label="Filter commit history by project"
+                    <button className="ig-log-project" type="button" aria-label="Filter commit history by project"
                         title="Select projects to show together" onClick={onChooseProjectFilter}
                         style={{ ...BRANCH_SCOPE_STYLE, display: "inline-flex", alignItems: "center", gap: 6,
                             maxWidth: 240, minWidth: 38, height: 24, padding: "2px 8px", borderRadius: 5,
@@ -474,7 +490,7 @@ export function CommitList({
                         <LuChevronDown size={12} style={{ flexShrink: 0 }} />
                     </button>
                 ) : showRepositoryScope && repository !== undefined && (
-                    <span
+                    <span className="ig-log-project"
                         style={{ ...BRANCH_SCOPE_STYLE, maxWidth: hasRepositoryRail ? 240 : 160, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--vscode-foreground)" }}
                         title={
                             repository
@@ -488,68 +504,8 @@ export function CommitList({
                         </span>
                     </span>
                 )}
-                {onChooseBranchFilter ? (
-                    <button
-                        type="button"
-                        aria-label="Filter commits by branch"
-                        title={`Filter commits by branch: ${selectedBranch ?? "All branches"}`}
-                        onClick={onChooseBranchFilter}
-                        style={{
-                            ...BRANCH_SCOPE_STYLE,
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 6,
-                            minWidth: 80,
-                            height: 24,
-                            maxWidth: 240,
-                            flexShrink: 1,
-                            background: "transparent",
-                            color: "var(--vscode-dropdown-foreground)",
-                            border: "1px solid color-mix(in srgb, var(--vscode-focusBorder) 35%, transparent)",
-                            borderRadius: 5,
-                            padding: "2px 8px",
-                            cursor: "pointer",
-                        }}
-                    >
-                        <LuGitBranch size={13} style={{ flexShrink: 0, color: "var(--vscode-textLink-foreground)" }} />
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                            {selectedBranch ?? "All branches"}
-                        </span>
-                        <LuChevronDown size={12} style={{ flexShrink: 0 }} />
-                    </button>
-                ) : showBranchScope && (
-                    <span
-                        style={BRANCH_SCOPE_STYLE}
-                        title={
-                            selectedBranch ? `Branch: ${selectedBranch}` : "Branch: All branches"
-                        }
-                    >
-                        Branch: {selectedBranch ?? "All branches"}
-                    </span>
-                )}
-                {selectedBranch && onClearBranchFilter && (
-                    <button
-                        type="button"
-                        aria-label="Clear branch filter"
-                        title="Show all branches"
-                        onClick={onClearBranchFilter}
-                        style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            flexShrink: 0,
-                            width: 18,
-                            height: 18,
-                            padding: 0,
-                            border: "none",
-                            borderRadius: 3,
-                            background: "transparent",
-                            color: "var(--vscode-descriptionForeground)",
-                            cursor: "pointer",
-                        }}
-                    >
-                        <LuX size={14} />
-                    </button>
+                {history ? <HistoryFilterBar {...history} /> : showBranchScope && (
+                    <span style={BRANCH_SCOPE_STYLE}>Branch: {selectedBranch ?? "All branches"}</span>
                 )}
                 <div className="intelligit-search-field" style={FILTER_INPUT_WRAP_STYLE}>
                     <LuSearch size={14} style={FILTER_ICON_STYLE} />
@@ -592,6 +548,18 @@ export function CommitList({
                 <div
                     ref={viewportRef}
                     data-testid="commit-list-viewport"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget || !activeCommit || contextMenu ||
+                            event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                            (selection && selection.length !== 1)) return;
+                        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                        event.preventDefault();
+                        const child = event.key === "ArrowLeft";
+                        if (child ? hasChild(activeCommit) : activeCommit.parentHashes.length) {
+                            onCommitLink(child ? "goToChild" : "goToParent", activeCommit);
+                        }
+                    }}
                     style={SCROLL_VIEWPORT_STYLE}
                     onScroll={handleScroll}
                 >
@@ -657,6 +625,9 @@ export function CommitList({
                             </div>
                         )}
 
+                        {repository && filtered && !initialHistoryPending && !orderedCommits.length && (
+                            <div role="status" style={{ ...LOADING_MORE_STYLE, padding: 14 }}>No commits match these filters.</div>
+                        )}
                         {repository === null && orderedCommits.length === 0 && (
                             <div
                                 style={{
@@ -935,6 +906,7 @@ export function CommitList({
                                   isUnpushedCommit(contextMenu.commit.hash),
                                   currentCommitRefs.some(ref => ref.repoRoot === contextMenu.commit.repoRoot &&
                                       (ref.hash === contextMenu.commit.hash || ref.hash === contextMenu.commit.shortHash)),
+                                  hasChild(contextMenu.commit),
                               )
                     }
                     onSelect={handleContextMenuAction}

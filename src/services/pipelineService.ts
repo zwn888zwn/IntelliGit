@@ -39,6 +39,14 @@ export function matchPipelineRemote(remote: string, providers: Provider[]): Targ
     }
 }
 
+async function fetchRemotes(entry: RepositoryEntry): Promise<Array<{ name: string; url: string }>> {
+    const output = await entry.executor.run(["remote", "-v"]);
+    return output.split("\n").flatMap(line => {
+        const remote = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim());
+        return remote ? [{ name: remote[1], url: remote[2] }] : [];
+    }).sort((a, b) => Number(b.name === "origin") - Number(a.name === "origin"));
+}
+
 export class PipelineService {
     private providers: Provider[] = [];
     private controller?: AbortController;
@@ -64,6 +72,30 @@ export class PipelineService {
         }
     }
 
+    async commitUrl(entry: RepositoryEntry, hash: string): Promise<string | undefined> {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) return;
+        let remotes = await fetchRemotes(entry);
+        if (remotes.length > 1) {
+            const refs = (await entry.executor.run([
+                "for-each-ref", `--contains=${hash}`, "--format=%(refname)", "refs/remotes",
+            ])).split("\n");
+            remotes = remotes.filter(remote => refs.some(ref => ref.startsWith(`refs/remotes/${remote.name}/`)));
+        }
+        // A browser link never needs a token. Configured hosts also cover enterprise installations.
+        const providers: Provider[] = [
+            ...this.providers,
+            { type: "github", url: "https://github.com", token: "" },
+            { type: "gitlab", url: "https://gitlab.com", token: "" },
+        ];
+        for (const remote of remotes) {
+            const target = matchPipelineRemote(remote.url, providers);
+            if (!target) continue;
+            const project = target.project.split("/").map(encodeURIComponent).join("/");
+            const route = target.provider.type === "gitlab" ? "-/commit" : "commit";
+            return `${target.provider.url}/${project}/${route}/${hash}`;
+        }
+    }
+
     get enabled(): boolean {
         return this.providers.length > 0;
     }
@@ -84,11 +116,8 @@ export class PipelineService {
             const repoCommits = commits.filter((commit) => commit.repoRoot === entry.root);
             if (!repoCommits.length || signal.aborted) continue;
             try {
-                const remotes = (await entry.executor.run(["remote", "-v"]))
-                    .split("\n").map((line) => /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim()))
-                    .filter((remote): remote is RegExpExecArray => Boolean(remote))
-                    .sort((a, b) => Number(b[1] === "origin") - Number(a[1] === "origin"));
-                const target = remotes.map((remote) => matchPipelineRemote(remote[2], this.providers)).find(Boolean);
+                const remotes = await fetchRemotes(entry);
+                const target = remotes.map((remote) => matchPipelineRemote(remote.url, this.providers)).find(Boolean);
                 if (target) {
                     const unpushed = new Set(await entry.gitOps.getUnpushedCommitHashes().catch(() => []));
                     for (const commit of repoCommits) {
