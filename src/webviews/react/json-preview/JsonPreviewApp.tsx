@@ -183,7 +183,7 @@ function JsonPreviewApp({ onTreeView }: { onTreeView: () => void }): React.React
 }
 
 function JsonPreviewRoot(): React.ReactElement {
-    const [mode, setMode] = useState<"tree" | "code">("tree");
+    const [mode, setMode] = useState<"tree" | "code">("code");
     return mode === "tree" ? <JsonTreeView onCodeView={() => setMode("code")} /> : <JsonPreviewApp onTreeView={() => setMode("tree")} />;
 }
 

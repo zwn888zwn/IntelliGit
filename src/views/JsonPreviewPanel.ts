@@ -48,7 +48,7 @@ export function registerJsonPreview(context: vscode.ExtensionContext): void {
 class JsonPreviewPanel {
     private reader: PagedJsonReader | undefined;
     private tree: JsonTreeReader | undefined;
-    private mode: "tree" | "code" = "tree";
+    private mode: "tree" | "code" = "code";
     private treeRequests = new Map<number, { request: number; controller: AbortController }>();
     private generation = 0;
     private closed = false;
