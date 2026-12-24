@@ -1774,7 +1774,7 @@ describe("ProjectComparisonApp integration", () => {
             window.dispatchEvent(
                 new MessageEvent("message", {
                     data: {
-                        type: "update",
+                        type: "update", id: "1", tabs: [{ id: "1", repo: "repo", label: "feature ↔ main" }],
                         branchName: "feature/tree-ux",
                         targetLabel: "main",
                         repository,
@@ -1784,6 +1784,40 @@ describe("ProjectComparisonApp integration", () => {
             );
         });
     }
+
+    it("keeps the selected comparison isolated and restores its filter and scroll", async () => {
+        vi.resetModules();
+        const api = installVsCodeMock();
+        createRootHost();
+        await import("../../src/webviews/react/project-comparison/ProjectComparisonApp");
+        await flush();
+        const tabs = ["main", "release"].map((label, index) => ({ id: String(index), label, repo: "repo" }));
+        const send = (data: unknown) => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
+        const update = (id: string, viewState?: unknown) => send({ type: "update", id, tabs, viewState, files,
+            branchName: tabs[Number(id)].label, targetLabel: "Working Tree", repository });
+
+        send({ type: "empty" });
+        fireClick(document.querySelector('button'));
+        expect(api.postMessage).toHaveBeenCalledWith({ type: "newComparison", committed: false });
+        update("0");
+        const filter = document.querySelector('input[aria-label="Filter files by name or path"]') as HTMLInputElement;
+        fireInput(filter, "nested");
+        const selector = document.querySelector("select") as HTMLSelectElement;
+        act(() => {
+            selector.value = "1";
+            selector.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(api.postMessage).toHaveBeenCalledWith({ type: "activate", id: "1" });
+        update("1");
+        expect(filter.value).toBe("");
+        fireClick(document.querySelector('[aria-label="Close comparison"]'));
+        expect(api.postMessage).toHaveBeenCalledWith({ type: "close", id: "1" });
+        update("0", { filterText: "nested", activePath: "src/nested/b.ts", scrollTop: 42,
+            seenDirs: ["src", "src/nested"], expandedDirs: ["src", "src/nested"] });
+        expect(filter.value).toBe("nested");
+        expect(document.querySelector('[role="tree"]')?.scrollTop).toBe(42);
+        expect(document.querySelector('[aria-selected="true"]')?.getAttribute("title")).toBe("src/nested/b.ts");
+    });
 
     it("renders comparison context and supports keyboard tree interaction", async () => {
         vi.resetModules();
@@ -1849,11 +1883,11 @@ describe("ProjectComparisonApp integration", () => {
 
         vscode.postMessage.mockClear();
         fireKey(fileRow, "Enter");
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openDiff", path: "src/a.ts" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "openDiff", path: "src/a.ts" });
 
         vscode.postMessage.mockClear();
         fireKey(fileRow, " ");
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openDiff", path: "src/a.ts" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "openDiff", path: "src/a.ts" });
     });
 
     it("filters comparison files by partial name or path and clears the text filter", async () => {
@@ -1879,7 +1913,7 @@ describe("ProjectComparisonApp integration", () => {
         expect(document.querySelector('[role="treeitem"][title="src/a.ts"]')).not.toBeNull();
         expect(document.querySelector('[role="treeitem"][title="src/nested/b.ts"]')).toBeNull();
         expect(document.body.textContent).toContain("1 / 2");
-        expect(vscode.postMessage).not.toHaveBeenCalled();
+        expect(vscode.postMessage.mock.calls.every(([message]) => message.type === "viewState")).toBe(true);
 
         fireInput(input, "NEST");
         await flush();
@@ -1888,7 +1922,7 @@ describe("ProjectComparisonApp integration", () => {
         expect(matchedFile).not.toBeNull();
         fireKey(matchedFile, "Enter");
         expect(vscode.postMessage).toHaveBeenCalledWith({
-            type: "openDiff",
+            type: "openDiff", id: "1",
             path: "src/nested/b.ts",
         });
 
@@ -1973,7 +2007,7 @@ describe("ProjectComparisonApp integration", () => {
         await flush();
         expect(refreshButton.disabled).toBe(true);
         act(() => refreshButton.click());
-        expect(vscode.postMessage).not.toHaveBeenCalledWith({ type: "refresh" });
+        expect(vscode.postMessage).not.toHaveBeenCalledWith({ id: "1", type: "refresh" });
 
         act(() => {
             window.dispatchEvent(
@@ -1983,6 +2017,6 @@ describe("ProjectComparisonApp integration", () => {
         await flush();
         expect(refreshButton.disabled).toBe(false);
         act(() => refreshButton.click());
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "refresh" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "refresh" });
     });
 });

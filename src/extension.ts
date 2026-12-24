@@ -44,6 +44,7 @@ import {
     getEditorContextFileUri,
     getCommitInfoFileContext,
     getDiffOriginalFilePathFromUri,
+    getProjectComparisonIdFromUri,
 } from "./services/diffService";
 import { EditorBlameController } from "./services/EditorBlameController";
 import { SymbolInsightsProvider } from "./services/SymbolInsightsProvider";
@@ -93,7 +94,7 @@ import { registerSsh } from "./views/SshView";
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
     registerSsh(context);
     registerJsonPreview(context);
-    context.subscriptions.push(new DiffOverlayController());
+    context.subscriptions.push(new DiffOverlayController(uri => !!getProjectComparisonIdFromUri(uri)));
     context.subscriptions.push(new CopilotStatusBarController(context));
     registerProjectSwitcher(context);
     context.subscriptions.push(vscode.commands.registerCommand('intelligit.showTodo',
@@ -147,6 +148,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         context.subscriptions.push(vscode.window.registerWebviewViewProvider(
             TodoViewProvider.viewType, new NoWorkspaceViewProvider("TODO unavailable", noWorkspaceMessage),
         ));
+        context.subscriptions.push(vscode.window.registerWebviewViewProvider(
+            ProjectBranchComparisonPanel.viewType, new NoWorkspaceViewProvider("Compare", noWorkspaceMessage),
+        ));
         return;
     }
     registerCodexWorktree(context);
@@ -192,6 +196,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         paths => worktreeChatSummaries(context.globalStorageUri.fsPath, paths),
     );
     const commitInfo = new CommitInfoViewProvider(context.extensionUri);
+    const comparisons = new ProjectBranchComparisonPanel(context.extensionUri, () => {
+        void updateIntelliGitDiffNavigationContext();
+    });
     const branchStatusBar = new BranchStatusBarController();
     const diffFileCountStatusBar = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Left,
@@ -284,7 +291,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const requestId = ++diffNavigationContextSeq;
         const editor = vscode.window.activeTextEditor ?? null;
         const projectState =
-            await ProjectBranchComparisonPanel.getActivePanel()?.getDiffNavigationState(editor);
+            await comparisons.getActivePanel()?.getDiffNavigationState(editor);
         const commitDiffState = projectState?.active
             ? inactiveDiffNavigationState
             : await getCommitDiffNavigationState(editor);
@@ -437,7 +444,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (target) await openCommitDiffNavigationFile(target, navigation);
     };
     const navigateIntelliGitDiffFile = async (direction: "next" | "previous"): Promise<void> => {
-        const projectPanel = ProjectBranchComparisonPanel.getActivePanel();
+        const projectPanel = comparisons.getActivePanel();
         const editor = vscode.window.activeTextEditor ?? null;
         const projectState = await projectPanel?.getDiffNavigationState(editor);
         const commitDiffState = projectState?.active
@@ -735,6 +742,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         vscode.window.registerWebviewViewProvider(CommitGraphViewProvider.viewType, commitGraph),
         vscode.window.registerWebviewViewProvider(CommitInfoViewProvider.viewType, commitInfo),
         vscode.window.registerWebviewViewProvider(CommitPanelViewProvider.viewType, commitPanel),
+        comparisons,
+        vscode.window.registerWebviewViewProvider(ProjectBranchComparisonPanel.viewType, comparisons,
+            { webviewOptions: { retainContextWhenHidden: true } }),
     );
 
     // --- Wire data flow ---
@@ -2083,9 +2093,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             try {
                 const picked = await pickProjectComparisonBranch(repository, "current-branch", "查看本分支引入的改动 · 选择目标分支", false);
                 if (!picked) return;
-                ProjectBranchComparisonPanel.open(context.extensionUri, repository, picked.refName,
-                    { kind: "current-branch", label: picked.target.label, fromMergeBase: true },
-                    () => { void updateIntelliGitDiffNavigationContext(); });
+                await comparisons.open(repository, picked.refName,
+                    { kind: "current-branch", label: picked.target.label, fromMergeBase: true });
             } catch (error) {
                 vscode.window.showErrorMessage(`无法查看本分支改动：${getErrorMessage(error)}`);
             }
@@ -2103,15 +2112,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     const picked = await pickProjectComparisonBranch(repository, "working-tree");
                     if (!picked) return;
 
-                    ProjectBranchComparisonPanel.open(
-                        context.extensionUri,
-                        repository,
-                        picked.refName,
-                        picked.target,
-                        () => {
-                            void updateIntelliGitDiffNavigationContext();
-                        },
-                    );
+                    await comparisons.open(repository, picked.refName, picked.target);
                 } catch (error) {
                     const message = getErrorMessage(error);
                     vscode.window.showErrorMessage(`Compare project with branch failed: ${message}`);
@@ -2131,15 +2132,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                     const picked = await pickProjectComparisonBranch(repository, "current-branch");
                     if (!picked) return;
 
-                    ProjectBranchComparisonPanel.open(
-                        context.extensionUri,
-                        repository,
-                        picked.refName,
-                        picked.target,
-                        () => {
-                            void updateIntelliGitDiffNavigationContext();
-                        },
-                    );
+                    await comparisons.open(repository, picked.refName, picked.target);
                 } catch (error) {
                     const message = getErrorMessage(error);
                     vscode.window.showErrorMessage(
@@ -2436,7 +2429,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
     }
     commitPanel.syncActiveEditor(vscode.window.activeTextEditor);
-    ProjectBranchComparisonPanel.syncActiveEditor(vscode.window.activeTextEditor);
+    comparisons.syncActiveEditor(vscode.window.activeTextEditor);
     await updateIntelliGitDiffNavigationContext();
     await blameController.initialize();
 
@@ -2445,12 +2438,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             if (await repositoryService.followActiveEditor(editor)) {
                 await applyCurrentRepositoryContext({ resetGraph: true });
                 commitPanel.syncActiveEditor(editor);
-                ProjectBranchComparisonPanel.syncActiveEditor(editor);
+                comparisons.syncActiveEditor(editor);
                 await updateIntelliGitDiffNavigationContext();
                 return;
             }
             commitPanel.syncActiveEditor(editor);
-            ProjectBranchComparisonPanel.syncActiveEditor(editor);
+            comparisons.syncActiveEditor(editor);
             await updateCommitDiffSourceContext(editor);
             await updateIntelliGitDiffNavigationContext();
         }),
@@ -2459,7 +2452,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             // the reviewed file still has focus.
             if (event.textEditor !== vscode.window.activeTextEditor) return;
             commitPanel.syncActiveEditor(event.textEditor);
-            ProjectBranchComparisonPanel.syncActiveEditor(event.textEditor);
+            comparisons.syncActiveEditor(event.textEditor);
             void updateIntelliGitDiffNavigationContext();
         }),
         vscode.workspace.onDidCloseTextDocument((document) => {

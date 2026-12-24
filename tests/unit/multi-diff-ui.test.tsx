@@ -11,6 +11,7 @@ import type {
 } from "../../src/types";
 import theme from "../../src/webviews/react/commit-panel/theme";
 import { CommitInfoPane } from "../../src/webviews/react/commit-info/CommitInfoPane";
+import { TreeFileIcon, TreeFolderIcon } from "../../src/webviews/react/shared/components/TreeIcons";
 import { FileTree } from "../../src/webviews/react/commit-panel/components/FileTree";
 import { ShelfTab } from "../../src/webviews/react/commit-panel/components/ShelfTab";
 import { flush, initReactDomTestEnvironment, mount } from "./utils/reactDomTestUtils";
@@ -66,6 +67,25 @@ function workingFile(path: string, repoRoot = "/repo", staged = false): WorkingF
         deletions: 0,
     };
 }
+
+describe("theme icons", () => {
+    it("falls back to built-in icons on load errors and retries a different theme URI", () => {
+        const icons = (uri: string) => (
+            <ChakraProvider theme={theme}>
+                <TreeFileIcon icon={{ uri }} />
+                <TreeFolderIcon icon={{ uri }} />
+            </ChakraProvider>
+        );
+        const { container, root } = mount(icons("missing.svg"));
+        const images = container.querySelectorAll("img[data-tree-icon]");
+        expect(images).toHaveLength(2);
+        act(() => images.forEach(image => image.dispatchEvent(new Event("error"))));
+        expect(container.querySelectorAll("[data-tree-icon] svg")).toHaveLength(2);
+        expect(container.querySelector("img")).toBeNull();
+        act(() => root.render(icons("next.svg")));
+        expect(container.querySelectorAll('img[src="next.svg"]')).toHaveLength(2);
+    });
+});
 
 describe("multi-diff UI scopes", () => {
     it("opens all repository changes without selecting the repository row", () => {
@@ -208,7 +228,7 @@ describe("multi-diff UI scopes", () => {
             window.dispatchEvent(
                 new MessageEvent("message", {
                     data: {
-                        type: "update",
+                        type: "update", id: "1", tabs: [{ id: "1", repo: "repo", label: "feature ↔ main" }],
                         branchName: "feature",
                         targetLabel: "main",
                         repository: repository("/repo"),
@@ -248,7 +268,7 @@ describe("multi-diff UI scopes", () => {
         expect(tree.scrollTop).toBe(60);
         input(filter, "hidden");
         await flush();
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "viewState", state: {
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "viewState", state: {
             filterText: "hidden", activePath: "src/visible.ts",
             expandedDirs: ["src"], seenDirs: ["src"], scrollTop: 60,
         } });
@@ -258,9 +278,9 @@ describe("multi-diff UI scopes", () => {
         expect(document.querySelector('[title="src/hidden.ts"]')).toBeNull();
 
         click(document.querySelector('button[aria-label="Refresh"]'));
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "refresh" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "refresh" });
         click(document.querySelector('button[aria-label="Open All Changes"]'));
-        expect(vscode.postMessage).toHaveBeenCalledWith({ type: "openAllDiffs" });
+        expect(vscode.postMessage).toHaveBeenCalledWith({ id: "1", type: "openAllDiffs" });
 
         act(() => {
             window.dispatchEvent(
@@ -280,7 +300,7 @@ describe("multi-diff UI scopes", () => {
             window.dispatchEvent(
                 new MessageEvent("message", {
                     data: {
-                        type: "update",
+                        type: "update", id: "1", tabs: [{ id: "1", repo: "repo", label: "feature ↔ main" }],
                         branchName: "feature",
                         targetLabel: "main",
                         repository: repository("/repo"),

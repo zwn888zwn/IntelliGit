@@ -200,14 +200,14 @@ the definition is just a few lines away. Use your usual **Go Back** shortcut to
 return to the call in the diff, and **Go Forward** to revisit the definition.
 With `workbench.editor.useModal: "all"`, VS Code manages the navigation itself.
 
-Project/branch comparisons show their file tree on the left and the native diff on
-the right inside one overlay. Selecting another file reuses the right-hand pane.
-Opening a source file keeps this comparison in background tabs; **返回比较** in the
-editor toolbar restores the tree's filter, expansion and selection, and the last
-diff position and tree scroll position. The comparison's **Open All Changes**
-button shows the compact multi-file diff in the right-hand pane. Closing the
-comparison itself ends that session. Ordinary files and other multi-file changes
-summaries keep their existing presentation.
+Branch comparisons open in **IntelliGit Compare** on the Activity Bar. Select
+a file to preview its diff in the active editor group, or use **Open All Changes**
+for the whole comparison. Closing a diff or switching to Explorer leaves the
+comparison available in the sidebar. The badge counts open comparisons. Use the
+selector to return to a previous comparison with its own file filter, expanded
+folders, selection and scroll position. **×** closes only the selected comparison.
+These lists live for the current VS Code window session. Refresh the list to
+pick up new changes.
 
 Set `intelligit.diff.openInOverlay` to `false` to use regular diff tabs.
 The feature respects `workbench.editor.useModal: "off"` and falls back to normal

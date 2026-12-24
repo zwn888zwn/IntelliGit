@@ -8,10 +8,13 @@ import type {
 
 export type ProjectComparisonOutbound =
     | { type: "ready" }
-    | { type: "refresh" }
-    | { type: "openDiff"; path: string }
-    | { type: "openAllDiffs" }
-    | { type: "viewState"; state: ProjectComparisonViewState };
+    | { type: "newComparison"; committed: boolean }
+    | { type: "activate"; id: string }
+    | { type: "close"; id: string }
+    | { type: "refresh"; id: string }
+    | { type: "openDiff"; id: string; path: string }
+    | { type: "openAllDiffs"; id: string }
+    | { type: "viewState"; id: string; state: ProjectComparisonViewState };
 
 export interface ProjectComparisonViewState {
     filterText: string;
@@ -21,9 +24,14 @@ export interface ProjectComparisonViewState {
     scrollTop: number;
 }
 
+export interface ComparisonTab { id: string; label: string; repo: string }
+
 export type ProjectComparisonInbound =
+    | { type: "empty" }
     | {
           type: "update";
+          id: string;
+          tabs: ComparisonTab[];
           branchName: string;
           targetLabel: string;
           scopeLabel?: string;

@@ -1,7 +1,8 @@
 import "../shared/initTooltips";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Box, ChakraProvider, Flex, Input } from "@chakra-ui/react";
+import { Box, ChakraProvider, Flex, IconButton, Input } from "@chakra-ui/react";
+import { VscAdd, VscClose, VscRefresh } from "react-icons/vsc";
 import theme from "../commit-panel/theme";
 import { getVsCodeApi } from "../shared/vscodeApi";
 import { buildFileTree, collectDirPaths, countFiles, type TreeEntry } from "../shared/fileTree";
@@ -13,6 +14,7 @@ import { getLeafName, getParentPath, isTestFilePath, resolveFolderIcon } from ".
 import { OpenChangesButton } from "../shared/components/OpenChangesButton";
 import type { ProjectComparisonFile } from "../../../types";
 import type {
+    ComparisonTab,
     ProjectComparisonInbound,
     ProjectComparisonOutbound,
     ProjectComparisonState,
@@ -39,19 +41,22 @@ function App(): React.ReactElement {
     const [filterText, setFilterText] = useState("");
     const [treeState, setTreeState] = useState({ expandedDirs: [] as string[], seenDirs: [] as string[] });
     const [restoredTree, setRestoredTree] = useState<typeof treeState>();
-    const restored = useRef(false);
+    const [empty, setEmpty] = useState(false);
+    const [tabs, setTabs] = useState<ComparisonTab[]>([]);
+    const [id, setId] = useState("");
+    const restored = useRef<string>();
     const pendingScroll = useRef<number | undefined>();
     const treeContainer = useRef<HTMLDivElement>(null);
     const saveTreeState = useCallback((next: typeof treeState) => {
         setTreeState((previous) => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     }, []);
     const saveViewState = useCallback(() => {
-        if (!restored.current) return;
+        if (!id || empty || pendingScroll.current !== undefined) return;
         const viewState: ProjectComparisonViewState = {
             filterText, activePath, ...treeState, scrollTop: treeContainer.current?.scrollTop ?? 0,
         };
-        vscode.postMessage({ type: "viewState", state: viewState });
-    }, [vscode, filterText, activePath, treeState]);
+        vscode.postMessage({ type: "viewState", id, state: viewState });
+    }, [vscode, id, empty, filterText, activePath, treeState]);
     useEffect(saveViewState, [saveViewState]);
     const filterNeedle = filterText.trim().toLowerCase();
     const filteredFiles = useMemo(
@@ -65,18 +70,26 @@ function App(): React.ReactElement {
     useEffect(() => {
         const listener = (event: MessageEvent<ProjectComparisonInbound>): void => {
             const message = event.data;
+            if (message.type === "empty") {
+                restored.current = undefined;
+                setId("");
+                setEmpty(true);
+                setState(initialState);
+                return;
+            }
             if (message.type === "update") {
-                if ("viewState" in message && !restored.current) {
-                    restored.current = true;
+                setEmpty(false);
+                setTabs(message.tabs);
+                if (message.id !== restored.current) {
+                    restored.current = message.id;
+                    setId(message.id);
                     const saved = message.viewState;
-                    if (saved) {
-                        setFilterText(saved.filterText);
-                        setActivePath(saved.activePath);
-                        const tree = { expandedDirs: saved.expandedDirs, seenDirs: saved.seenDirs };
-                        setTreeState(tree);
-                        setRestoredTree(tree);
-                        pendingScroll.current = saved.scrollTop;
-                    }
+                    setFilterText(saved?.filterText ?? "");
+                    setActivePath(saved?.activePath ?? null);
+                    const tree = { expandedDirs: saved?.expandedDirs ?? [], seenDirs: saved?.seenDirs ?? [] };
+                    setTreeState(tree);
+                    setRestoredTree(tree);
+                    pendingScroll.current = saved?.scrollTop ?? 0;
                 }
                 setState((prev) => ({
                     ...prev,
@@ -111,7 +124,7 @@ function App(): React.ReactElement {
         return () => window.removeEventListener("message", listener);
     }, [vscode]);
 
-    useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!state.files.length || pendingScroll.current === undefined || !treeContainer.current) return;
         treeContainer.current.scrollTop = pendingScroll.current;
         pendingScroll.current = undefined;
@@ -120,19 +133,33 @@ function App(): React.ReactElement {
     const openDiff = useCallback(
         (file: ProjectComparisonFile) => {
             setActivePath(file.path);
-            vscode.postMessage({ type: "openDiff", path: file.path });
+            vscode.postMessage({ type: "openDiff", id, path: file.path });
         },
-        [vscode],
+        [vscode, id],
     );
 
+    const start = (committed: boolean) => vscode.postMessage({ type: "newComparison", committed });
+    if (empty) {
+        return (
+            <Flex direction="column" gap="8px" p="16px" fontSize="12px">
+                <Box color="var(--vscode-descriptionForeground)" mb="4px">Compare against a branch</Box>
+                {["Working Tree", "Current Branch"].map((label, index) => (
+                    <Box key={label} as="button" py="5px" px="8px" borderRadius="4px"
+                        bg={index ? "var(--vscode-button-secondaryBackground)" : "var(--vscode-button-background)"}
+                        color={index ? "var(--vscode-button-secondaryForeground)" : "var(--vscode-button-foreground)"}
+                        _hover={{ filter: "brightness(1.1)" }}
+                        onClick={() => start(index === 1)}>Compare {label}…</Box>
+                ))}
+            </Flex>
+        );
+    }
+
+    if (!id) return <Box p="12px" color="var(--vscode-descriptionForeground)">Loading…</Box>;
+
     return (
-        <Flex direction="column" h="100%" bg="var(--vscode-editor-background)">
+        <Flex direction="column" h="100%" bg="var(--vscode-sideBar-background, var(--vscode-editor-background))">
             <ThemeIconFontFaces fonts={state.iconFonts} />
-            <Header
-                state={state}
-                onRefresh={() => vscode.postMessage({ type: "refresh" })}
-                onOpenAllDiffs={() => vscode.postMessage({ type: "openAllDiffs" })}
-            />
+            <Header state={state} tabs={tabs} id={id} />
             <Flex
                 align="center"
                 gap="6px"
@@ -196,7 +223,7 @@ function App(): React.ReactElement {
                     {state.error}
                 </Box>
             )}
-            <Box ref={treeContainer} onScroll={saveViewState} flex={1} overflow="auto" role="tree" aria-label="Project comparison files">
+            <Box key={id} ref={treeContainer} onScroll={saveViewState} flex={1} overflow="auto" role="tree" aria-label="Project comparison files">
                 {state.error && !state.files.length ? null : filteredFiles.length === 0 ? (
                     <Box
                         color="var(--vscode-descriptionForeground)"
@@ -228,67 +255,42 @@ function App(): React.ReactElement {
     );
 }
 
-function Header({
-    state,
-    onRefresh,
-    onOpenAllDiffs,
-}: {
+function Header({ state, tabs, id }: {
     state: ProjectComparisonState;
-    onRefresh: () => void;
-    onOpenAllDiffs: () => void;
+    tabs: ComparisonTab[];
+    id: string;
 }): React.ReactElement {
-    const repoLabel = state.repository?.relativePath ?? state.repository?.name ?? "";
+    const vscode = getVsCodeApi<ProjectComparisonOutbound, Record<string, unknown>>();
+    const repo = state.repository?.relativePath || state.repository?.name;
+    const title = `${state.branchName} ↔ ${state.targetLabel}`;
     return (
-        <Flex
-            align="center"
-            gap="8px"
-            px="10px"
-            py="7px"
-            minH="34px"
-            borderBottom="1px solid var(--vscode-panel-border)"
-            fontFamily={SYSTEM_FONT_STACK}
-        >
-            <Box flex={1} minW={0} overflow="hidden" textOverflow="ellipsis" whiteSpace="nowrap" title={`${state.branchName} ↔ ${state.targetLabel}`}>
-                <Box as="span" fontWeight={600}>
-                    {state.branchName || "Branch"} {"\u2194"} {state.targetLabel || "Current"}
-                </Box>
-                {repoLabel && (
-                    <Box
-                        as="span"
-                        ml="8px"
-                        color="var(--vscode-descriptionForeground)"
-                        fontSize="12px"
-                    >
-                        {repoLabel}
+        <Box px="8px" py="5px" borderBottom="1px solid var(--vscode-panel-border)" fontFamily={SYSTEM_FONT_STACK}>
+            <Flex align="center" gap="2px">
+                {tabs.length > 1 ? (
+                    <select value={id} aria-label="Active comparison" title={title}
+                        onChange={event => vscode.postMessage({ type: "activate", id: event.target.value })}
+                        style={{ flex: 1, minWidth: 0, color: "var(--vscode-dropdown-foreground)", background: "var(--vscode-dropdown-background)",
+                            border: "1px solid var(--vscode-dropdown-border, transparent)", borderRadius: 4, height: 25, fontSize: 12 }}>
+                        {tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label} · {tab.repo}</option>)}
+                    </select>
+                ) : (
+                    <Box flex={1} minW={0} isTruncated title={title} fontWeight={600} fontSize="12px">
+                        {state.branchName ? title : "Compare"}
                     </Box>
                 )}
-                {state.scopeLabel && <Box fontSize="11px" mt="3px" whiteSpace="normal" color="var(--vscode-descriptionForeground)">{state.scopeLabel}</Box>}
-            </Box>
-            <Box
-                as="button"
-                type="button"
-                aria-label="Refresh"
-                title="Refresh"
-                onClick={onRefresh}
-                disabled={state.isRefreshing}
-                w="26px"
-                h="24px"
-                border="0"
-                borderRadius="3px"
-                bg="transparent"
-                color="var(--vscode-icon-foreground)"
-                cursor={state.isRefreshing ? "default" : "pointer"}
-                opacity={state.isRefreshing ? 0.55 : 1}
-                _hover={{ bg: "var(--vscode-toolbar-hoverBackground)" }}
-            >
-                &#8635;
-            </Box>
-            <OpenChangesButton
-                onClick={onOpenAllDiffs}
-                disabled={state.isRefreshing || state.files.length === 0}
-                title="Open All Changes"
-            />
-        </Flex>
+                <IconButton variant="toolbarGhost" size="sm" aria-label="Refresh" title="Refresh" icon={<VscRefresh />}
+                    isDisabled={state.isRefreshing} onClick={() => vscode.postMessage({ type: "refresh", id })} />
+                <OpenChangesButton disabled={state.isRefreshing || !state.files.length} title="Open All Changes"
+                    onClick={() => vscode.postMessage({ type: "openAllDiffs", id })} />
+                <IconButton variant="toolbarGhost" size="sm" icon={<VscAdd />} aria-label="New comparison" title="Compare Working Tree with Branch…"
+                    onClick={() => vscode.postMessage({ type: "newComparison", committed: false })} />
+                {id && <IconButton variant="toolbarGhost" size="sm" icon={<VscClose />} aria-label="Close comparison" title="Close this comparison"
+                    onClick={() => vscode.postMessage({ type: "close", id })} />}
+            </Flex>
+            {repo && <Box fontSize="11px" px="2px" mt="2px" color="var(--vscode-descriptionForeground)" overflowWrap="anywhere">
+                {repo}{state.scopeLabel && ` · ${state.scopeLabel}`}
+            </Box>}
+        </Box>
     );
 }
 
@@ -314,14 +316,9 @@ function ComparisonTree({
     onStateChange: (state: { expandedDirs: string[]; seenDirs: string[] }) => void;
 }): React.ReactElement {
     const tree = useMemo(() => buildFileTree(files), [files]);
-    const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
-    const seenDirsRef = useRef<Set<string>>(new Set());
-
-    useEffect(() => {
-        if (!restoredState) return;
-        seenDirsRef.current = new Set(restoredState.seenDirs);
-        setExpandedDirs(new Set(restoredState.expandedDirs));
-    }, [restoredState]);
+    const [expandedDirs, setExpandedDirs] = useState(() => new Set(restoredState?.expandedDirs));
+    const seenDirsRef = useRef(new Set(restoredState?.seenDirs));
+    const previousPath = useRef(activePath);
 
     useEffect(() => {
         onStateChange({ expandedDirs: [...expandedDirs], seenDirs: [...seenDirsRef.current] });
@@ -344,6 +341,8 @@ function ComparisonTree({
     }, [tree, filterNeedle]);
 
     useEffect(() => {
+        if (activePath === previousPath.current) return;
+        previousPath.current = activePath;
         if (!activePath) return;
         setExpandedDirs((prev) => {
             const next = new Set(prev);
@@ -524,7 +523,7 @@ function ComparisonFileRow({
     const statusColor = GIT_STATUS_COLORS[file.status] ?? "var(--vscode-foreground)";
     const rowBackground = isTestFilePath(file.path) ? TEST_FILE_ROW_BACKGROUND : undefined;
 
-    useEffect(() => {
+    React.useLayoutEffect(() => {
         if (!isActive || typeof rowRef.current?.scrollIntoView !== "function") return;
         rowRef.current.scrollIntoView({ block: "nearest" });
     }, [isActive]);

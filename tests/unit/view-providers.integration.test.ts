@@ -354,6 +354,47 @@ describe("view providers integration", () => {
         registerDiffContentProvider([]);
     });
 
+    it("restores theme resources when the comparison sidebar is restored", async () => {
+        const { ProjectBranchComparisonPanel } = await import("../../src/views/ProjectBranchComparisonPanel");
+        const { FileIconThemeResolver } = await import("../../src/utils/fileIconTheme");
+        const theme = vscodeMock.Uri.file("/test-theme");
+        const resolver = FileIconThemeResolver.prototype;
+        const root = vi.spyOn(resolver, "getThemeResourceRootUri").mockResolvedValue(theme as never);
+        const folders = vi.spyOn(resolver, "getFolderIcons").mockResolvedValue({ folderIcon: { uri: "folder.svg" } });
+        const icons = vi.spyOn(resolver, "decoratePathItems")
+            .mockImplementation(async files => files.map(file => ({ ...file, icon: { uri: "go.svg" } })));
+        const views = [createWebviewView(), createWebviewView()];
+        const getBranchComparisonFiles = vi.fn(async () => [{ path: "admin/test.go", status: "M" }]);
+        const panel = new ProjectBranchComparisonPanel(vscodeMock.Uri.file("/ext") as never, vi.fn());
+        try {
+            await panel.open(
+                { info: { root: "/repo" }, gitOps: { getBranchComparisonFiles } } as never,
+                "master", { kind: "working-tree", label: "Working Tree" },
+            );
+            const state = { filterText: "test", activePath: "admin/test.go", expandedDirs: ["admin"], seenDirs: ["admin"], scrollTop: 22 };
+            for (const [index, view] of views.entries()) {
+                panel.resolveWebviewView({ ...view.view, onDidChangeVisibility: vi.fn() } as never);
+                postMessageSpy.mockClear();
+                await view.send({ type: "ready" });
+                await vi.waitFor(() => expect(postMessageSpy).toHaveBeenCalledWith(expect.objectContaining({
+                    type: "update",
+                    files: [expect.objectContaining({ icon: { uri: "go.svg" } })],
+                    folderIcon: { uri: "folder.svg" },
+                    viewState: index ? state : null,
+                })));
+                expect(view.view.webview).toMatchObject({
+                    options: { localResourceRoots: expect.arrayContaining([theme]) },
+                });
+                await view.send({ type: "viewState", id: "1", state });
+                view.dispose();
+            }
+            expect(getBranchComparisonFiles).toHaveBeenCalledOnce();
+        } finally {
+            panel.dispose();
+            for (const spy of [root, folders, icons]) spy.mockRestore();
+        }
+    });
+
     it("CommitInfoViewProvider handles ready/set/clear lifecycle", async () => {
         const { CommitInfoViewProvider } = await import("../../src/views/CommitInfoViewProvider");
         const provider = new CommitInfoViewProvider({ fsPath: "/ext", path: "/ext" } as unknown as {

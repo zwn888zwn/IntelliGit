@@ -43,6 +43,7 @@
         "onView:intelligit.sshHosts",
         "onView:intelligit.sshFiles",
         "onView:intelligit.commitGraph",
+        "onView:intelligit.projectBranchComparison",
         "onView:intelligit.commitPanel"
     ],
     "main": "./dist/extension.js",
@@ -220,6 +221,7 @@
         ],
         "viewsContainers": {
             "activitybar": [
+                { "id": "intelligitCompare", "title": "IntelliGit Compare", "icon": "media/compare.svg" },
                 { "id": "intelligitSsh", "title": "IntelliGit SSH", "icon": "media/ssh.svg" },
                 {
                     "id": "intelligit",
@@ -245,6 +247,7 @@
                 { "id": "intelligit.sshHosts", "name": "主机", "when": "!remoteName" },
                 { "id": "intelligit.sshFiles", "name": "远程文件", "when": "!remoteName" }
             ],
+            "intelligitCompare": [{ "id": "intelligit.projectBranchComparison", "name": "Compare", "type": "webview" }],
             "intelligitTodo": [{ "id": "intelligit.todo", "name": "", "type": "webview" }],
             "intelligit": [
                 {

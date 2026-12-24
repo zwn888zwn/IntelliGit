@@ -55,7 +55,9 @@ export class IconThemeService implements vscode.Disposable {
         if (!this.iconThemeDirty && this.iconThemeInitialized) return;
 
         const distRoot = vscode.Uri.joinPath(this.extensionUri, "dist");
-        const themeRoot = await this.iconResolver.getThemeResourceRootUri();
+        const resolver = this.iconResolver;
+        const themeRoot = await resolver.getThemeResourceRootUri();
+        if (resolver !== this.iconResolver) return;
         const nextThemeRootUri = themeRoot?.toString();
         if (this.lastThemeRootUri !== nextThemeRootUri) {
             const existingRoots = this.webview.options.localResourceRoots ?? [];
@@ -79,8 +81,12 @@ export class IconThemeService implements vscode.Disposable {
             };
             this.lastThemeRootUri = nextThemeRootUri;
         }
-        this.folderIcons = await this.iconResolver.getFolderIcons();
-        this.iconFonts = await this.iconResolver.getThemeFonts();
+        const folderIcons = await resolver.getFolderIcons();
+        const iconFonts = await resolver.getThemeFonts();
+        // A previous panel must not mark a newly attached webview as initialized.
+        if (resolver !== this.iconResolver) return;
+        this.folderIcons = folderIcons;
+        this.iconFonts = iconFonts;
         this.iconThemeDirty = false;
         this.iconThemeInitialized = true;
     }

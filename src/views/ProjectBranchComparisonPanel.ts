@@ -19,141 +19,214 @@ import type {
     ProjectComparisonViewState,
 } from "../webviews/react/project-comparison/types";
 import type { DiffNavigationState } from "./CommitPanelViewProvider";
-import { showComparisonInOverlay, type ComparisonOverlay } from "../services/DiffOverlayController";
 
-export class ProjectBranchComparisonPanel implements vscode.Disposable {
+export class ProjectBranchComparisonPanel implements vscode.WebviewViewProvider, vscode.Disposable {
     static readonly viewType = "intelligit.projectBranchComparison";
-    private static readonly panels: ProjectBranchComparisonPanel[] = [];
-    private static nextPanelId = 1;
-    private static activePanel: ProjectBranchComparisonPanel | null = null;
+    private view?: vscode.WebviewView;
+    private readonly sessions: Comparison[] = [];
+    private nextId = 1;
+    private displayed?: Comparison;
+    private active?: Comparison;
+    private readonly icons: IconThemeService;
 
-    private panel!: vscode.WebviewPanel;
-    private readonly iconTheme: IconThemeService;
-    private readonly comparisonId = String(ProjectBranchComparisonPanel.nextPanelId++);
-    private files: ProjectComparisonFile[] = [];
+    constructor(private readonly extensionUri: vscode.Uri, readonly navigationChanged: () => void) {
+        this.icons = new IconThemeService(extensionUri);
+    }
+
+    resolveWebviewView(view: vscode.WebviewView): void {
+        this.view = view;
+        this.displayed = undefined;
+        const { webview } = view;
+        webview.options = {
+            enableScripts: true,
+            localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist")],
+        };
+        this.icons.attachWebview(webview);
+        this.updateBadge();
+        webview.onDidReceiveMessage((message: ProjectComparisonOutbound) => {
+            if (this.view !== view) return;
+            return this.receive(message).catch(error => {
+                void vscode.window.showErrorMessage(getErrorMessage(error));
+            });
+        });
+        view.onDidChangeVisibility(() => {
+            if (this.view === view && view.visible) void this.render();
+        });
+        view.onDidDispose(() => {
+            if (this.view !== view) return;
+            this.view = undefined;
+            this.displayed = undefined;
+            this.icons.dispose();
+        });
+        webview.html = buildWebviewShellHtml({
+            extensionUri: this.extensionUri, webview, scriptFile: "webview-projectcomparison.js",
+            title: "Branch Comparisons",
+        });
+    }
+
+    async open(repository: RepositoryEntry, branchName: string, target: ProjectComparisonTarget): Promise<void> {
+        let item = this.sessions.find(session => session.repository.root === repository.root &&
+            session.branchName === branchName && session.target.kind === target.kind &&
+            session.target.label === target.label && !!session.target.fromMergeBase === !!target.fromMergeBase);
+        if (!item) {
+            item = new Comparison(this, String(this.nextId++), repository, branchName, target);
+            this.sessions.push(item);
+        }
+        this.active = item;
+        this.updateBadge();
+        this.navigationChanged();
+        void item.refresh();
+        void this.render();
+        if (this.view) this.view.show(false);
+        else await vscode.commands.executeCommand(ProjectBranchComparisonPanel.viewType + ".focus");
+    }
+
+    private updateBadge(): void {
+        if (!this.view) return;
+        const value = this.sessions.length;
+        this.view.badge = value ? { value, tooltip: value === 1 ? "1 comparison" : `${value} comparisons` } : undefined;
+    }
+
+    private async receive(message: ProjectComparisonOutbound): Promise<void> {
+        if (message.type === "ready") return this.render();
+        if (message.type === "newComparison") {
+            const command = message.committed
+                ? "intelligit.compareCurrentBranchWithBranch" : "intelligit.compareProjectWithBranch";
+            await vscode.commands.executeCommand(command, this.active?.repository.uri);
+            return;
+        }
+        if (message.type === "activate" || message.type === "close") {
+            const index = this.sessions.findIndex(item => item.id === message.id);
+            if (index < 0) return;
+            const item = this.sessions[index];
+            if (message.type === "close") {
+                item.dispose();
+                this.sessions.splice(index, 1);
+                if (this.active === item) this.active = this.sessions[index] ?? this.sessions[index - 1];
+                this.updateBadge();
+            } else {
+                this.active = item;
+            }
+            this.navigationChanged();
+            return this.render();
+        }
+        const session = this.active;
+        if (!session || message.id !== session.id) return;
+        switch (message.type) {
+            case "viewState": session.viewState = message.state; break;
+            case "refresh": await session.refresh(); break;
+            case "openDiff": await session.openFile(message.path); break;
+            case "openAllDiffs": await session.openAll(); break;
+        }
+    }
+
+    getActivePanel(): Comparison | undefined { return this.active; }
+
+    syncActiveEditor(editor: vscode.TextEditor | undefined): void {
+        const uri = editor?.document.uri;
+        if (!uri) return;
+        const session = this.active?.getFileForUri(uri) ? this.active
+            : this.sessions.find(item => item.getFileForUri(uri));
+        if (!session) return;
+        const changed = this.active !== session;
+        this.active = session;
+        session.syncActiveEditor(editor);
+        if (changed) void this.render();
+    }
+
+    post(session: Comparison, message: ProjectComparisonInbound): void {
+        // During a switch the old tree can still be visible while icons resolve.
+        if (this.active === session && this.displayed === session) void this.view?.webview.postMessage(message);
+    }
+
+    async render(): Promise<void> {
+        const view = this.view;
+        if (!view) return;
+        const session = this.active;
+        if (!session) {
+            this.displayed = undefined;
+            void view.webview.postMessage({ type: "empty" });
+            return;
+        }
+        const files = session.files;
+        const current = () => view === this.view && session === this.active && files === session.files;
+        await this.icons.initIconThemeData();
+        if (!current()) return;
+        const decorated = await this.icons.decorateProjectComparisonFiles(files);
+        const folderIconsByName = await this.icons.getFolderIconsByProjectComparisonFiles(files);
+        if (!current()) return;
+        const { folderIcons, iconFonts } = this.icons.getThemeData();
+        const { target, displayRef, comparisonTarget, repository } = session;
+        this.displayed = session;
+        this.post(session, {
+            type: "update",
+            id: session.id,
+            tabs: this.sessions.map(item => ({
+                id: item.id, repo: item.repository.info.name,
+                label: `${item.branchName} ${item.target.fromMergeBase ? "…" : "↔"} ${item.target.label}`,
+            })),
+            branchName: displayRef,
+            targetLabel: comparisonTarget.label,
+            scopeLabel: target.fromMergeBase
+                ? target.kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改"
+                : undefined,
+            repository: repository.info,
+            files: decorated,
+            folderIcon: folderIcons.folderIcon,
+            folderExpandedIcon: folderIcons.folderExpandedIcon,
+            folderIconsByName,
+            iconFonts,
+            viewState: session.viewState ?? null,
+            refreshing: session.refreshing,
+        });
+        if (session.lastError) this.post(session, { type: "error", message: session.lastError });
+    }
+
+    dispose(): void {
+        this.view = undefined;
+        this.displayed = undefined;
+        for (const session of this.sessions) session.dispose();
+        this.sessions.length = 0;
+        this.active = undefined;
+        this.icons.dispose();
+    }
+}
+
+class Comparison {
+    files: ProjectComparisonFile[] = [];
     private activeFile: ProjectComparisonFile | null = null;
-    private lastError: string | null = null;
-    private editorLayoutAdjusted = false;
+    lastError: string | null = null;
     private disposed = false;
-    private readonly overlayReady: Promise<ComparisonOverlay | undefined>;
     private diffRequest = 0;
     private refreshRequest = 0;
-    private refreshing = true;
+    refreshing = true;
     private comparisonRef: string;
-    private comparisonTarget: ProjectComparisonTarget;
-    private displayRef: string;
-    private viewState: ProjectComparisonViewState | undefined;
+    comparisonTarget: ProjectComparisonTarget;
+    displayRef: string;
+    viewState?: ProjectComparisonViewState;
 
-    static open(
-        extensionUri: vscode.Uri,
-        repository: RepositoryEntry,
-        branchName: string,
-        target: ProjectComparisonTarget,
-        onNavigationStateChange: () => void = () => {},
-    ): ProjectBranchComparisonPanel {
-        return new ProjectBranchComparisonPanel(
-            extensionUri,
-            repository,
-            branchName,
-            target,
-            onNavigationStateChange,
-        );
-    }
-
-    static getActivePanel(): ProjectBranchComparisonPanel | null {
-        return ProjectBranchComparisonPanel.activePanel;
-    }
-
-    static syncActiveEditor(editor: vscode.TextEditor | undefined): void {
-        const uri = editor?.document.uri;
-        const matchingPanel = uri
-            ? [...ProjectBranchComparisonPanel.panels]
-                  .reverse()
-                  .find((panel) => panel.getFileForUri(uri) !== null)
-            : null;
-        const panel = matchingPanel ?? ProjectBranchComparisonPanel.activePanel;
-        if (!panel) return;
-        if (matchingPanel) panel.markActive();
-        panel.syncActiveEditor(editor);
-    }
-
-    private constructor(
-        private readonly extensionUri: vscode.Uri,
-        private readonly repository: RepositoryEntry,
-        private readonly branchName: string,
-        private readonly target: ProjectComparisonTarget,
-        private readonly onNavigationStateChange: () => void,
+    constructor(
+        private readonly owner: ProjectBranchComparisonPanel,
+        readonly id: string,
+        readonly repository: RepositoryEntry,
+        readonly branchName: string,
+        readonly target: ProjectComparisonTarget,
     ) {
         this.comparisonRef = branchName;
         this.displayRef = branchName;
         this.comparisonTarget = target;
-        this.iconTheme = new IconThemeService(extensionUri);
-        this.createPanel(false);
-        ProjectBranchComparisonPanel.panels.push(this);
-        this.markActive();
-        this.overlayReady = showComparisonInOverlay(this.panel, () => this.createPanel(true));
-        void this.refresh().catch((error) => this.reportError(error));
-    }
-
-    private createPanel(preserveFocus: boolean): vscode.WebviewPanel {
-        const previous = this.panel;
-        const panel = vscode.window.createWebviewPanel(
-            ProjectBranchComparisonPanel.viewType,
-            this.target.fromMergeBase
-                ? `共同祖先比较 · 相对 ${this.branchName}（${this.target.kind === "working-tree" ? "包含未提交修改" : "仅已提交"}）`
-                : `Difference Between ${this.branchName} and ${this.target.label}`,
-            preserveFocus ? { viewColumn: vscode.ViewColumn.One, preserveFocus: true } : vscode.ViewColumn.One,
-            {
-                enableScripts: true,
-                retainContextWhenHidden: true,
-                localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist")],
-            },
-        );
-        this.panel = panel;
-        this.iconTheme.attachWebview(panel.webview);
-
-        this.panel.webview.onDidReceiveMessage((message) => {
-            if (this.panel !== panel) return;
-            this.markActive();
-            this.updateNavigationContexts();
-            void this.handleMessage(message).catch((error) => {
-                this.reportError(error);
-            });
-        });
-        this.panel.onDidChangeViewState((event) => {
-            if (!event.webviewPanel.active) return;
-            this.markActive();
-            this.updateNavigationContexts();
-        });
-        panel.onDidDispose(() => { if (this.panel === panel) this.dispose(); });
-        this.panel.webview.html = this.getHtml();
-        previous?.dispose();
-        // A modal can replace the webview while the old theme and Git data are loading.
-        if (previous && this.refreshing) void this.refresh().catch(error => this.reportError(error));
-        return panel;
     }
 
     dispose(): void {
-        if (this.disposed) return;
         this.disposed = true;
         this.refreshRequest++;
         this.diffRequest++;
-        const panelIndex = ProjectBranchComparisonPanel.panels.indexOf(this);
-        if (panelIndex >= 0) ProjectBranchComparisonPanel.panels.splice(panelIndex, 1);
-        if (ProjectBranchComparisonPanel.activePanel === this) {
-            ProjectBranchComparisonPanel.activePanel =
-                ProjectBranchComparisonPanel.panels[
-                    ProjectBranchComparisonPanel.panels.length - 1
-                ] ?? null;
-        }
-        this.iconTheme.dispose();
-        this.clearNavigationContexts();
     }
 
-    private async refresh(): Promise<void> {
+    async refresh(): Promise<void> {
         if (this.disposed) return;
         this.refreshing = true;
-        this.post({ type: "refreshing", active: true });
+        this.owner.post(this, { type: "refreshing", active: true });
         const request = ++this.refreshRequest;
         ++this.diffRequest;
         try {
@@ -168,13 +241,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
                     : { kind: "working-tree", label: "Working Tree" };
                 displayRef = `${this.branchName} 共同祖先 ${snapshot.base.slice(0, 8)}`;
             }
-            await this.iconTheme.initIconThemeData();
-            const files = await this.iconTheme.decorateProjectComparisonFiles(
-                await this.repository.gitOps.getBranchComparisonFiles(ref, target),
-            );
-            const folderIconsByName =
-                await this.iconTheme.getFolderIconsByProjectComparisonFiles(files);
-            const { folderIcons, iconFonts } = this.iconTheme.getThemeData();
+            const files = await this.repository.gitOps.getBranchComparisonFiles(ref, target);
             if (this.disposed || request !== this.refreshRequest) return;
             this.comparisonRef = ref;
             this.comparisonTarget = target;
@@ -184,21 +251,9 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
             if (this.activeFile && !files.some((file) => file.path === this.activeFile?.path)) {
                 this.setActiveFile(null);
             }
-            this.post({
-                type: "update",
-                branchName: this.displayRef,
-                targetLabel: this.comparisonTarget.label,
-                scopeLabel: this.target.fromMergeBase
-                    ? this.target.kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改"
-                    : undefined,
-                repository: this.repository.info,
-                files,
-                folderIcon: folderIcons.folderIcon,
-                folderExpandedIcon: folderIcons.folderExpandedIcon,
-                folderIconsByName,
-                iconFonts,
-            });
-            if (this.target.fromMergeBase && this.activeFile) {
+            if (this.owner.getActivePanel() === this) await this.owner.render();
+            if (this.disposed || request !== this.refreshRequest) return;
+            if (this.target.fromMergeBase && this.activeFile && this.owner.getActivePanel() === this) {
                 const selected = files.find((file) => file.path === this.activeFile?.path);
                 if (selected) await this.openFileDiff(selected);
             }
@@ -206,97 +261,52 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
             if (request !== this.refreshRequest || this.disposed) return;
             this.files = [];
             this.setActiveFile(null);
-            this.post({ type: "update", branchName: this.displayRef,
-                targetLabel: this.comparisonTarget.label, repository: this.repository.info, files: [] });
-            throw error;
+            this.lastError = getErrorMessage(error);
+            if (this.owner.getActivePanel() === this) {
+                void vscode.window.showErrorMessage(this.lastError);
+                await this.owner.render();
+            }
         } finally {
             if (request === this.refreshRequest) {
                 this.refreshing = false;
-                this.post({ type: "refreshing", active: false });
+                this.owner.post(this, { type: "refreshing", active: false });
             }
         }
     }
 
-    private async handleMessage(message: ProjectComparisonOutbound): Promise<void> {
-        switch (message.type) {
-            case "ready":
-                this.post({
-                    type: "update",
-                    branchName: this.displayRef,
-                    targetLabel: this.comparisonTarget.label,
-                    scopeLabel: this.target.fromMergeBase
-                        ? this.target.kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改"
-                        : undefined,
-                    repository: this.repository.info,
-                    files: this.files,
-                    iconFonts: this.iconTheme.getIconFonts(),
-                    viewState: this.viewState ?? null,
-                    refreshing: this.refreshing,
-                });
-                if (this.lastError) {
-                    this.post({ type: "error", message: this.lastError });
-                }
-                return;
-            case "viewState":
-                this.viewState = message.state;
-                return;
-            case "refresh":
-                await this.refresh();
-                return;
-            case "openDiff": {
-                const file = this.files.find((item) => item.path === message.path);
-                if (!file) return;
-                await this.openFileDiff(file);
-                return;
-            }
-            case "openAllDiffs": {
-                if (this.files.length === 0) return;
-                const open = () => openBranchComparisonChanges(
-                    this.files,
-                    this.comparisonRef,
-                    this.comparisonTarget,
-                    this.repository.root,
-                    this.repository.executor,
-                    this.displayRef,
-                );
-                const overlay = await this.overlayReady;
-                if (overlay) await overlay.openChanges(open);
-                else await open();
-                return;
-            }
-        }
+    async openFile(path: string): Promise<void> {
+        const file = this.files.find(item => item.path === path);
+        if (file) await this.openFileDiff(file);
+    }
+
+    async openAll(): Promise<void> {
+        if (!this.files.length) return;
+        await openBranchComparisonChanges(this.files, this.comparisonRef, this.comparisonTarget,
+            this.repository.root, this.repository.executor, this.displayRef);
     }
 
     private async openFileDiff(file: ProjectComparisonFile): Promise<void> {
         const request = ++this.diffRequest;
-        const overlay = await this.overlayReady;
-        if (this.disposed || request !== this.diffRequest) return;
-        this.markActive();
-        const shouldAdjustLayout =
-            !this.editorLayoutAdjusted || vscode.window.tabGroups.all.length === 1;
+        const current = () => !this.disposed && this.owner.getActivePanel() === this && request === this.diffRequest;
+        if (!current()) return;
         await openBranchComparisonFileDiff(
-            file,
-            this.comparisonRef,
-            this.comparisonTarget,
-            this.repository.root,
-            this.repository.gitOps,
-            this.repository.executor,
-            this.getAdjacentEditorColumn(),
-            this.comparisonId,
-            overlay ? async (original, modified, title) => {
-                if (!this.disposed && request === this.diffRequest) await overlay.openDiff(original, modified, title);
-            } : undefined,
+            file, this.comparisonRef, this.comparisonTarget,
+            this.repository.root, this.repository.gitOps, this.repository.executor,
+            vscode.ViewColumn.Active, this.id,
+            async (original, modified, title) => {
+                if (current()) await vscode.commands.executeCommand("vscode.diff", original, modified, title,
+                    { viewColumn: vscode.ViewColumn.Active, preview: true });
+            },
             this.displayRef,
         );
-        if (this.disposed || request !== this.diffRequest) return;
-        if (!overlay) await this.adjustEditorLayout(shouldAdjustLayout);
-        this.setActiveFile(file);
+        if (current()) this.setActiveFile(file);
     }
 
     private setActiveFile(file: ProjectComparisonFile | null): void {
         this.activeFile = file;
-        this.post({ type: "setActiveFile", path: file?.path ?? null });
-        this.updateNavigationContexts();
+        if (this.viewState) this.viewState.activePath = file?.path ?? null;
+        this.owner.post(this, { type: "setActiveFile", path: file?.path ?? null });
+        this.owner.navigationChanged();
     }
 
     private getAdjacentFile(
@@ -321,7 +331,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
             this.setActiveFile(file);
             return;
         }
-        this.updateNavigationContexts();
+        this.owner.navigationChanged();
     }
 
     async navigateFile(direction: "next" | "previous"): Promise<void> {
@@ -364,7 +374,7 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
         };
     }
 
-    private getFileForUri(uri: vscode.Uri | undefined): ProjectComparisonFile | null {
+    getFileForUri(uri: vscode.Uri | undefined): ProjectComparisonFile | null {
         const path = this.getProjectComparisonPathFromUri(uri);
         if (!path) return null;
         return this.files.find((file) => file.path === path || file.oldPath === path) ?? null;
@@ -377,67 +387,15 @@ export class ProjectBranchComparisonPanel implements vscode.Disposable {
             // The working side can be shared with Commit or another branch
             // comparison. Only the original side identifies the owning panel.
             const input = vscode.window.tabGroups.activeTabGroup?.activeTab?.input;
-            if (input instanceof vscode.TabInputTextDiff && input.modified.toString() === uri.toString() &&
-                getProjectComparisonIdFromUri(input.original) !== this.comparisonId) return null;
+            if (input && (!(input instanceof vscode.TabInputTextDiff) ||
+                input.modified.toString() !== uri.toString() ||
+                getProjectComparisonIdFromUri(input.original) !== this.id)) return null;
             return getRepoRelativeFilePathFromUri(uri, this.repository.root);
         }
         const ref = getDiffRefFromUri(uri);
         const targetRef = this.comparisonTarget.kind === "current-branch" ? this.comparisonTarget.ref ?? "HEAD" : "working-tree";
         if (ref !== this.comparisonRef && ref !== targetRef) return null;
-        if (getProjectComparisonIdFromUri(uri) !== this.comparisonId) return null;
+        if (getProjectComparisonIdFromUri(uri) !== this.id) return null;
         return getDiffOriginalFilePathFromUri(uri);
-    }
-
-    private getAdjacentEditorColumn(): vscode.ViewColumn {
-        const panelColumn = this.panel.viewColumn;
-        return typeof panelColumn === "number" && panelColumn > 0 && panelColumn < 9
-            ? (panelColumn + 1)
-            : vscode.ViewColumn.Beside;
-    }
-
-    private async adjustEditorLayout(shouldAdjust: boolean): Promise<void> {
-        if (!shouldAdjust || vscode.window.tabGroups.all.length !== 2) return;
-        this.editorLayoutAdjusted = true;
-        await vscode.commands.executeCommand("vscode.setEditorLayout", {
-            orientation: 0,
-            groups: [{ size: 0.25 }, { size: 0.75 }],
-        });
-    }
-
-    private markActive(): void {
-        if (this.disposed) return;
-        const panelIndex = ProjectBranchComparisonPanel.panels.indexOf(this);
-        if (panelIndex >= 0) ProjectBranchComparisonPanel.panels.splice(panelIndex, 1);
-        ProjectBranchComparisonPanel.panels.push(this);
-        ProjectBranchComparisonPanel.activePanel = this;
-    }
-
-    private reportError(error: unknown): void {
-        if (this.disposed) return;
-        const message = getErrorMessage(error);
-        this.lastError = message;
-        void vscode.window.showErrorMessage(message);
-        this.post({ type: "error", message });
-    }
-
-    private updateNavigationContexts(): void {
-        this.onNavigationStateChange();
-    }
-
-    private clearNavigationContexts(): void {
-        this.onNavigationStateChange();
-    }
-
-    private post(message: ProjectComparisonInbound): void {
-        if (!this.disposed) void this.panel.webview.postMessage(message);
-    }
-
-    private getHtml(): string {
-        return buildWebviewShellHtml({
-            extensionUri: this.extensionUri,
-            webview: this.panel.webview,
-            scriptFile: "webview-projectcomparison.js",
-            title: "Project Branch Comparison",
-        });
     }
 }

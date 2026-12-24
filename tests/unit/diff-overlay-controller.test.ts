@@ -113,6 +113,18 @@ describe("DiffOverlayController", () => {
         expect(state.execute).toHaveBeenCalledTimes(1);
     });
 
+    it("leaves sidebar comparisons in the editor while keeping ordinary diff overlays", async () => {
+        const comparison = diff("comparison.go");
+        group(comparison);
+        controller = new DiffOverlayController(uri => uri === comparison.original);
+        await flush();
+        expect(state.execute).not.toHaveBeenCalled();
+        group(diff("ordinary.go"));
+        emit();
+        await flush();
+        expect(state.execute).toHaveBeenCalledTimes(1);
+    });
+
     it("leaves ordinary editors alone, and routes a later diff without an extra command", async () => {
         group();
         controller = new DiffOverlayController();

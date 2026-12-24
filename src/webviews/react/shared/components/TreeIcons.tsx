@@ -50,11 +50,13 @@ export function TreeFileIcon({ status, icon }: TreeFileIconProps): React.ReactEl
             ? "var(--vscode-disabledForeground)"
             : "var(--vscode-symbolIcon-fileForeground, var(--vscode-icon-foreground, currentColor))";
 
-    if (icon?.uri) {
+    const [failedUri, setFailedUri] = React.useState<string>();
+    if (icon?.uri && icon.uri !== failedUri) {
         return (
             <Box
                 as="img"
                 src={icon.uri}
+                onError={() => setFailedUri(icon.uri)}
                 w="14px"
                 h="14px"
                 flexShrink={0}
@@ -95,11 +97,13 @@ export function TreeFileIcon({ status, icon }: TreeFileIconProps): React.ReactEl
 }
 
 export function TreeFolderIcon({ isExpanded, icon }: TreeFolderIconProps): React.ReactElement {
-    if (icon?.uri) {
+    const [failedUri, setFailedUri] = React.useState<string>();
+    if (icon?.uri && icon.uri !== failedUri) {
         return (
             <Box
                 as="img"
                 src={icon.uri}
+                onError={() => setFailedUri(icon.uri)}
                 w="14px"
                 h="14px"
                 flexShrink={0}

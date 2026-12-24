@@ -144,6 +144,28 @@ type MockWebviewPanel = {
     emitViewState: (active: boolean, viewColumn?: number) => Promise<void>;
     dispose: () => void;
 };
+function createComparisonView() {
+    let receive: (message: unknown) => Promise<void>;
+    let dispose: () => void;
+    let id: string | undefined;
+    return {
+        webview: {
+            options: {},
+            asWebviewUri: (uri: unknown) => uri,
+            onDidReceiveMessage(listener: typeof receive) { receive = listener; },
+            postMessage: vi.fn(async message => {
+                if (message.type === "update") id = message.id;
+                return true;
+            }),
+        },
+        onDidChangeVisibility: vi.fn(),
+        onDidDispose(listener: () => void) { dispose = listener; },
+        dispose: () => dispose(),
+        show: vi.fn(),
+        emitMessage: (message: object) => receive({ id, ...message }),
+    };
+}
+let comparisonView: ReturnType<typeof createComparisonView> | undefined;
 const createdWebviewPanels: MockWebviewPanel[] = [];
 let latestWebviewPanel: MockWebviewPanel | undefined;
 
@@ -629,6 +651,12 @@ vi.mock("vscode", () => ({
             return { dispose: vi.fn() };
         }),
         executeCommand: vi.fn(async (id: string, ...args: unknown[]) => {
+            if (id === "intelligit.projectBranchComparison.focus") {
+                const [, provider] = registerWebviewViewProvider.mock.calls.find(([key]) => key === "intelligit.projectBranchComparison")!;
+                comparisonView = createComparisonView();
+                provider.resolveWebviewView(comparisonView);
+                await comparisonView.emitMessage({ type: "ready" });
+            }
             if (id === "vscode.diff" && args[1] && typeof args[1] === "object") {
                 if (editorTabGroups.length === 1) editorTabGroups = [...editorTabGroups, {}];
                 activeTextEditor = {
@@ -1276,6 +1304,7 @@ describe("extension integration", () => {
         latestCommitPanelProvider = undefined;
         latestBlameController = undefined;
         latestWebviewPanel = undefined;
+        comparisonView = undefined;
         editorTabGroups = [{}, {}];
         createdWebviewPanels.length = 0;
         createdStatusBarItems.length = 0;
@@ -3542,17 +3571,13 @@ describe("extension integration", () => {
         expect(showQuickPick.mock.calls.at(-2)?.[0]).toEqual(
             expect.arrayContaining([expect.objectContaining({ refName: "main" })]),
         );
-        expect(vscode.window.createWebviewPanel).toHaveBeenCalledWith(
-            "intelligit.projectBranchComparison",
-            "Difference Between feature-local and Working Tree",
-            expect.any(Number),
-            expect.objectContaining({ enableScripts: true }),
-        );
+        expect(executeCommandFallback).toHaveBeenCalledWith("intelligit.projectBranchComparison.focus");
+        expect(vscode.window.createWebviewPanel).not.toHaveBeenCalled();
         expect(gitOpsState.getBranchComparisonFiles).toHaveBeenCalledWith("feature-local", {
             kind: "working-tree",
             label: "Working Tree",
         });
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith(
+        expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith(
             expect.objectContaining({
                 type: "update",
                 branchName: "feature-local",
@@ -3560,7 +3585,7 @@ describe("extension integration", () => {
             }),
         );
 
-        await latestWebviewPanel?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
+        await comparisonView?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
 
         expect(gitOpsState.getFileContentAtRef).toHaveBeenCalledWith(
@@ -3572,13 +3597,10 @@ describe("extension integration", () => {
             expect.anything(),
             expect.objectContaining({ fsPath: "/repo-a/src/changed.ts" }),
             expect.stringContaining("feature-local"),
-            expect.objectContaining({ viewColumn: 2 }),
+            expect.objectContaining({ viewColumn: -1, preview: true }),
         );
-        expect(executeCommandFallback).toHaveBeenCalledWith("vscode.setEditorLayout", {
-            orientation: 0,
-            groups: [{ size: 0.25 }, { size: 0.75 }],
-        });
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith({
+        expect(executeCommandFallback).not.toHaveBeenCalledWith("vscode.setEditorLayout", expect.anything());
+        expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith({
             type: "setActiveFile",
             path: "src/changed.ts",
         });
@@ -3607,7 +3629,7 @@ describe("extension integration", () => {
         expect(executeCommandFallback).not.toHaveBeenCalledWith(
             "workbench.action.compareEditor.nextChange",
         );
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith({
+        expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith({
             type: "setActiveFile",
             path: "src/next.ts",
         });
@@ -3635,7 +3657,7 @@ describe("extension integration", () => {
             "src/changed.ts",
             "feature-local",
         );
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith({
+        expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith({
             type: "setActiveFile",
             path: "src/changed.ts",
         });
@@ -3654,13 +3676,10 @@ describe("extension integration", () => {
         executeCommandFallback.mockClear();
 
         editorTabGroups = [{}];
-        await latestWebviewPanel?.emitMessage({ type: "openDiff", path: "src/next.ts" });
+        await comparisonView?.emitMessage({ type: "openDiff", path: "src/next.ts" });
         await waitForAsync();
 
-        expect(executeCommandFallback).toHaveBeenCalledWith("vscode.setEditorLayout", {
-            orientation: 0,
-            groups: [{ size: 0.25 }, { size: 0.75 }],
-        });
+        expect(executeCommandFallback).not.toHaveBeenCalledWith("vscode.setEditorLayout", expect.anything());
 
     });
 
@@ -3691,18 +3710,14 @@ describe("extension integration", () => {
             expect.any(Array),
             expect.objectContaining({ title: "Compare Current Branch with Branch" }),
         );
-        expect(vscode.window.createWebviewPanel).toHaveBeenCalledWith(
-            "intelligit.projectBranchComparison",
-            "Difference Between feature-local and main",
-            expect.any(Number),
-            expect.objectContaining({ enableScripts: true }),
-        );
+        expect(executeCommandFallback).toHaveBeenCalledWith("intelligit.projectBranchComparison.focus");
+        expect(vscode.window.createWebviewPanel).not.toHaveBeenCalled();
         expect(gitOpsState.getBranchComparisonFiles).toHaveBeenCalledWith("feature-local", {
             kind: "current-branch",
             label: "main",
         });
 
-        await latestWebviewPanel?.emitMessage({ type: "openAllDiffs" });
+        await comparisonView?.emitMessage({ type: "openAllDiffs" });
         await waitForAsync();
         expect(openBranchComparisonChangesMock).toHaveBeenCalledWith(
             expect.arrayContaining([expect.objectContaining({ path: "src/changed.ts" })]),
@@ -3713,7 +3728,7 @@ describe("extension integration", () => {
             "feature-local",
         );
 
-        await latestWebviewPanel?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
+        await comparisonView?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
 
         expect(gitOpsState.getFileContentAtRef).toHaveBeenCalledWith(
@@ -3726,7 +3741,7 @@ describe("extension integration", () => {
             expect.anything(),
             expect.anything(),
             expect.stringContaining("feature-local ↔ main"),
-            expect.objectContaining({ viewColumn: 2 }),
+            expect.objectContaining({ viewColumn: -1, preview: true }),
         );
     });
 
@@ -3752,14 +3767,14 @@ describe("extension integration", () => {
             return items.find((item) => item.fromMergeBase === true);
         });
         await registeredCommands.get(command)?.({ scheme: "file", fsPath: "/repo-a", path: "/repo-a" });
-        await vi.waitFor(() => expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith(
             expect.objectContaining({ type: "update", branchName: expect.stringContaining("共同祖先"),
                 scopeLabel: kind === "working-tree" ? "从共同祖先比较 · 包含未提交修改" : "本分支已提交改动 · 不含工作区修改" }),
         ));
         expect(gitOpsState.getBranchComparisonFiles).toHaveBeenCalledWith(base,
             kind === "working-tree" ? { kind, label: "Working Tree" }
                 : expect.objectContaining({ kind, ref: head }));
-        await latestWebviewPanel?.emitMessage({ type: "openAllDiffs" });
+        await comparisonView?.emitMessage({ type: "openAllDiffs" });
         await waitForAsync();
         expect(openBranchComparisonChangesMock).toHaveBeenLastCalledWith(expect.any(Array), base,
             kind === "working-tree" ? { kind, label: "Working Tree" } : expect.objectContaining({ kind, ref: head }),
@@ -3775,7 +3790,7 @@ describe("extension integration", () => {
             showQuickPick.mockImplementationOnce(async (items) => items[0]);
             showQuickPick.mockResolvedValueOnce(undefined);
             await registeredCommands.get(command)?.();
-            expect(vscode.window.createWebviewPanel).not.toHaveBeenCalled();
+            expect(comparisonView).toBeUndefined();
         },
     );
 
@@ -3799,21 +3814,21 @@ describe("extension integration", () => {
         await waitForAsync();
         expect(gitOpsState.getBranchComparisonFiles).toHaveBeenLastCalledWith(base,
             expect.objectContaining({ kind: "current-branch", ref: "b".repeat(40) }));
-        await vi.waitFor(() => expect(latestWebviewPanel?.webview.postMessage).toHaveBeenCalledWith(
+        await vi.waitFor(() => expect(comparisonView?.webview.postMessage).toHaveBeenCalledWith(
             expect.objectContaining({ type: "update", files: expect.arrayContaining([
                 expect.objectContaining({ path: "src/changed.ts" }),
             ]) }),
         ));
         head = "d".repeat(40);
-        await latestWebviewPanel?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
+        await comparisonView?.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
         expect(gitOpsState.getFileContentAtRef).toHaveBeenCalledWith("src/changed.ts", base);
         expect(gitOpsState.getFileContentAtRef).toHaveBeenCalledWith("src/changed.ts", "b".repeat(40));
-        await latestWebviewPanel?.emitMessage({ type: "openAllDiffs" });
+        await comparisonView?.emitMessage({ type: "openAllDiffs" });
         await waitForAsync();
         expect(openBranchComparisonChangesMock).toHaveBeenLastCalledWith(expect.any(Array), base,
             expect.objectContaining({ ref: "b".repeat(40) }), "/repo-b", expect.anything(), expect.stringContaining("共同祖先"));
-        await latestWebviewPanel?.emitMessage({ type: "refresh" });
+        await comparisonView?.emitMessage({ type: "refresh" });
         await waitForAsync();
         expect(gitOpsState.getBranchComparisonFiles).toHaveBeenLastCalledWith(base,
             expect.objectContaining({ ref: head }));
@@ -3829,10 +3844,10 @@ describe("extension integration", () => {
         showQuickPick.mockImplementation(async items => items.find(item => item.refName === "feature-local" || item.fromMergeBase === false));
         await registeredCommands.get("intelligit.compareProjectWithBranch")?.({ scheme: "file", fsPath: "/repo-a", path: "/repo-a" });
         await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
-        const panel = latestWebviewPanel!;
+        const panel = comparisonView!;
         await panel.emitMessage({ type: "ready" });
         expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "update", refreshing: true }));
-        panel.dispose();
+        await panel.emitMessage({ type: "close" });
         panel.webview.postMessage.mockClear();
         finish();
         await waitForAsync();
@@ -3861,10 +3876,10 @@ describe("extension integration", () => {
         await waitForAsync();
 
         expect(showErrorMessage).toHaveBeenCalledWith("comparison refresh failed");
-        latestWebviewPanel?.webview.postMessage.mockClear();
-        await latestWebviewPanel?.emitMessage({ type: "ready" });
+        comparisonView?.webview.postMessage.mockClear();
+        await comparisonView?.emitMessage({ type: "ready" });
 
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenNthCalledWith(
+        expect(comparisonView?.webview.postMessage).toHaveBeenNthCalledWith(
             1,
             expect.objectContaining({
                 type: "update",
@@ -3872,7 +3887,7 @@ describe("extension integration", () => {
                 targetLabel: "Working Tree",
             }),
         );
-        expect(latestWebviewPanel?.webview.postMessage).toHaveBeenNthCalledWith(2, {
+        expect(comparisonView?.webview.postMessage).toHaveBeenNthCalledWith(2, {
             type: "error",
             message: "comparison refresh failed",
         });
@@ -3884,7 +3899,7 @@ describe("extension integration", () => {
         showQuickPick.mockImplementation(async items => items.find(item => item.refName === "feature-local" || item.fromMergeBase === false));
         await registeredCommands.get("intelligit.compareProjectWithBranch")?.({ scheme: "file", fsPath: "/repo-a", path: "/repo-a" });
         await waitForAsync();
-        const panel = latestWebviewPanel!;
+        const panel = comparisonView!;
         await panel.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
         const uri = { scheme: "file", fsPath: "/repo-a/src/changed.ts", path: "/repo-a/src/changed.ts" };
@@ -3897,7 +3912,7 @@ describe("extension integration", () => {
         panel.dispose();
     });
 
-    it("tracks project comparison panel recency and falls back when the active panel closes", async () => {
+    it("keeps comparisons in one sidebar and falls back when the active comparison closes", async () => {
         const { activate } = await import("../../src/extension");
         const context = {
             extensionUri: { fsPath: "/ext", path: "/ext" },
@@ -3914,7 +3929,7 @@ describe("extension integration", () => {
             path: "/repo-a",
         });
         await waitForAsync();
-        const workingTreePanel = latestWebviewPanel!;
+        const workingTreePanel = comparisonView!;
         await workingTreePanel.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
 
@@ -3924,7 +3939,7 @@ describe("extension integration", () => {
             path: "/repo-a",
         });
         await waitForAsync();
-        const currentBranchPanel = latestWebviewPanel!;
+        const currentBranchPanel = comparisonView!;
         await currentBranchPanel.emitMessage({ type: "openDiff", path: "src/changed.ts" });
         await waitForAsync();
 
@@ -3950,8 +3965,11 @@ describe("extension integration", () => {
         );
         expect(gitOpsState.getFileContentAtRef).not.toHaveBeenCalledWith("src/next.ts", "HEAD");
 
-        await currentBranchPanel.emitViewState(true);
-        currentBranchPanel.dispose();
+        expect(currentBranchPanel).toBe(workingTreePanel);
+        expect(currentBranchPanel).toHaveProperty("badge.value", 2);
+        await currentBranchPanel.emitMessage({ type: "activate", id: "2" });
+        await currentBranchPanel.emitMessage({ type: "close", id: "2" });
+        expect(currentBranchPanel).toHaveProperty("badge.value", 1);
         gitOpsState.getFileContentAtRef.mockClear();
         await registeredCommands.get("intelligit.previousDiffFile")?.();
         await waitForAsync();
@@ -3997,7 +4015,7 @@ describe("extension integration", () => {
         });
         await waitForAsync();
 
-        await latestWebviewPanel?.emitMessage({ type: "openDiff", path: "src/new.ts" });
+        await comparisonView?.emitMessage({ type: "openDiff", path: "src/new.ts" });
         await waitForAsync();
 
         expect(gitOpsState.getFileContentAtRef).toHaveBeenCalledWith(
@@ -4015,7 +4033,7 @@ describe("extension integration", () => {
             expect.anything(),
             expect.objectContaining({ fsPath: "/repo-a/src/new.ts" }),
             expect.stringContaining("feature-local"),
-            expect.objectContaining({ viewColumn: 2 }),
+            expect.objectContaining({ viewColumn: -1, preview: true }),
         );
     });
 
@@ -4484,7 +4502,7 @@ describe("extension integration", () => {
             .toEqual(["intelligit.previewJson", "intelligit.openRecentProject", "intelligit.showTodo"]);
         await registeredCommands.get("intelligit.openRecentProject")!();
         expect(executeCommandFallback).toHaveBeenCalledWith("workbench.action.openRecent");
-        expect(registerWebviewViewProvider).toHaveBeenCalledTimes(3);
+        expect(registerWebviewViewProvider).toHaveBeenCalledTimes(4);
         expect(registerWebviewViewProvider).toHaveBeenNthCalledWith(
             1,
             "intelligit.commitGraph",

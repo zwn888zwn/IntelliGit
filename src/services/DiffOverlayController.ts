@@ -100,7 +100,7 @@ export class DiffOverlayController implements vscode.Disposable {
     private readonly comparisons = new Map<vscode.WebviewPanel, ComparisonSession>();
     private returnSession: ComparisonSession | undefined;
 
-    constructor() {
+    constructor(private readonly keepInEditor: (original: vscode.Uri) => boolean = () => false) {
         // This extension host has one controller; comparison panels share it.
         // eslint-disable-next-line @typescript-eslint/no-this-alias
         activeController = this;
@@ -562,6 +562,7 @@ export class DiffOverlayController implements vscode.Disposable {
         if (!(input instanceof vscode.TabInputTextDiff) &&
             !(input instanceof vscode.TabInputNotebookDiff)) return;
 
+        if (this.keepInEditor(input.original)) return;
         const existingGroups = new Set(groups.all);
         this.handled.add(source);
         this.mainGroup = source.group;
