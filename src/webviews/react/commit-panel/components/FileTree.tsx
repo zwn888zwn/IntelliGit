@@ -216,7 +216,7 @@ function RepositorySection({
                 gap="8px"
                 px="10px"
                 py="6px"
-                bg={isCurrent ? "rgba(90, 143, 233, 0.12)" : "transparent"}
+                bg={isCurrent ? "color-mix(in srgb, var(--vscode-focusBorder) 12%, transparent)" : "transparent"}
                 borderLeft={isCurrent ? "2px solid var(--vscode-focusBorder, #5a8fe9)" : "2px solid transparent"}
                 cursor="pointer"
                 onClick={() => onSelectRepository(repository.root)}

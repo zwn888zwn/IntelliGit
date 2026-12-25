@@ -36,8 +36,10 @@ const CONTEXT_MENU_STYLE_RULES = `${MENU_SURFACE_CSS}
     }
     .intelligit-context-item[data-disabled="false"]:hover,
     .intelligit-context-item[data-disabled="false"]:focus-visible {
-        background: var(--vscode-menu-selectionBackground, #094771);
-        color: var(--vscode-menu-selectionForeground, #fff);
+        background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+        color: var(--vscode-menu-selectionForeground, var(--vscode-menu-foreground, var(--vscode-foreground))) !important;
+        outline: 1px solid var(--vscode-menu-selectionBorder, transparent);
+        outline-offset: -1px;
     }
     .intelligit-context-item[data-disabled="false"]:focus-visible {
         outline: 1px solid var(--vscode-focusBorder, #007acc);
@@ -204,7 +206,7 @@ export function ContextMenu({
                             boxSizing: "border-box",
                             padding: "3px 8px",
                             margin: `0 ${menuBodyPaddingX}px`,
-                            borderRadius: 6,
+                            borderRadius: 5,
                             cursor: item.disabled ? "default" : "pointer",
                             fontSize: ITEM_FONT_SIZE,
                             lineHeight: "18px",

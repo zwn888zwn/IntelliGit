@@ -42,7 +42,7 @@ export function SectionHeader({
             lineHeight="22px"
             position="relative"
             color="var(--vscode-foreground)"
-            bg="rgba(121, 140, 183, 0.26)"
+            bg="var(--vscode-sideBarSectionHeader-background, var(--vscode-list-inactiveSelectionBackground))"
             _hover={{ bg: "var(--vscode-list-hoverBackground)" }}
             onClick={(e) => {
                 if ((e.target as HTMLElement).tagName === "INPUT") return;

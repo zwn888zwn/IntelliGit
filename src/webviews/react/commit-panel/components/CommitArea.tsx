@@ -67,19 +67,30 @@ export function CommitArea({
                     resize="none"
                     w="100%"
                     h="100%"
-                    bg="rgba(16, 21, 31, 0.72)"
+                    bg="var(--vscode-input-background)"
                     color="var(--vscode-input-foreground)"
                     border="1px solid"
-                    borderColor="rgba(176, 186, 205, 0.35)"
-                    borderRadius="3px"
+                    borderColor="var(--vscode-input-border, var(--vscode-panel-border))"
+                    borderRadius="6px"
                     p="7px 9px"
                     fontFamily={SYSTEM_FONT_STACK}
                     fontSize="12px"
                     _placeholder={{ color: "var(--vscode-input-placeholderForeground)" }}
-                    _focus={{ borderColor: "#5a8fe9" }}
+                    _focus={{ borderColor: "var(--vscode-focusBorder)" }}
                 />
             </Box>
-            <Flex align="center" gap="8px" p="6px 7px 8px">
+            <Flex
+                align="center"
+                gap="8px"
+                p="6px 8px 8px"
+                sx={{
+                    "@media (max-width: 224px)": {
+                        gap: "4px",
+                        paddingInline: "4px",
+                        "& button": { paddingInline: "4px", fontSize: "11px" },
+                    },
+                }}
+            >
                 <Button
                     variant="primary"
                     size="sm"

@@ -5,7 +5,7 @@ export const PANEL_BORDER =
 export const PANEL_SURFACE =
     "color-mix(in srgb, var(--vscode-editor-background) 92%, var(--vscode-foreground))";
 export const PANEL_HEADER_SURFACE =
-    "color-mix(in srgb, var(--vscode-editor-background) 96%, var(--vscode-foreground))";
+    "var(--vscode-sideBar-background, var(--vscode-editor-background))";
 
 export const PANEL_COUNT_STYLE: CSSProperties = {
     padding: "0 6px",
@@ -35,11 +35,11 @@ export const PANEL_SEARCH_FIELD_STYLE: CSSProperties = {
     alignItems: "center",
     gap: 6,
     minWidth: 0,
-    height: 24,
+    height: 26,
     padding: "0 6px",
-    borderRadius: 5,
-    border: `1px solid ${PANEL_BORDER}`,
-    background: "var(--vscode-editor-background)",
+    borderRadius: 6,
+    border: `1px solid var(--vscode-input-border, ${PANEL_BORDER})`,
+    background: "var(--vscode-input-background)",
     color: "var(--vscode-descriptionForeground)",
 };
 

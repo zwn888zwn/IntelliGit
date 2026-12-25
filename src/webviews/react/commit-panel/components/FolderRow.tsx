@@ -58,6 +58,8 @@ function FolderRowInner({
             gap="4px"
             pl={`${padLeft}px`}
             pr="6px"
+            mx="4px"
+            borderRadius="5px"
             minH="22px"
             lineHeight="22px"
             fontSize="13px"

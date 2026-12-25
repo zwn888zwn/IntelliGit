@@ -42,6 +42,8 @@ function FileRowInner({
             gap="4px"
             pl={`${padLeft}px`}
             pr="6px"
+            mx="4px"
+            borderRadius="5px"
             minH="22px"
             lineHeight="22px"
             fontSize="13px"
@@ -81,7 +83,7 @@ function FileRowInner({
                 overflow="hidden"
                 textOverflow="ellipsis"
                 whiteSpace="nowrap"
-                color="var(--vscode-foreground)"
+                color={isActive ? "inherit" : "var(--vscode-foreground)"}
                 textDecoration={file.status === "D" ? "line-through" : undefined}
             >
                 {fileName}
@@ -96,7 +98,7 @@ function FileRowInner({
                     overflow="hidden"
                     textOverflow="ellipsis"
                     whiteSpace="nowrap"
-                    color="var(--vscode-descriptionForeground)"
+                    color={isActive ? "inherit" : "var(--vscode-descriptionForeground)"}
                     fontSize="11px"
                     ml="3px"
                 >

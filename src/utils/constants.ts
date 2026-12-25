@@ -8,7 +8,7 @@ export const COMMIT_HISTORY_LOADING = "Loading commit history…";
  * code-specific displays (commit hashes, diffs, etc.).
  */
 export const SYSTEM_FONT_STACK =
-    "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+    "var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif)";
 
 /**
  * SHA1 of git's empty tree object. Used to diff initial commits (no parent)

@@ -170,6 +170,7 @@ export function ShelfTab({
                                     fontSize="12px"
                                     fontFamily={SYSTEM_FONT_STACK}
                                     cursor="pointer"
+                                    boxShadow={isExpanded ? "inset 0 0 0 1px var(--vscode-contrastActiveBorder, transparent)" : undefined}
                                     bg={
                                         isExpanded
                                             ? "var(--vscode-list-activeSelectionBackground)"
@@ -338,8 +339,6 @@ export function ShelfTab({
                     h="28px"
                     minW="86px"
                     px="12px"
-                    bg="rgba(255,255,255,0.07)"
-                    borderColor="rgba(184, 194, 214, 0.5)"
                 >
                     Apply
                 </Button>
@@ -352,8 +351,6 @@ export function ShelfTab({
                     h="28px"
                     minW="68px"
                     px="12px"
-                    bg="rgba(255,255,255,0.07)"
-                    borderColor="rgba(184, 194, 214, 0.5)"
                 >
                     Pop
                 </Button>
@@ -366,8 +363,6 @@ export function ShelfTab({
                     h="28px"
                     minW="78px"
                     px="12px"
-                    bg="rgba(255,255,255,0.07)"
-                    borderColor="rgba(184, 194, 214, 0.5)"
                 >
                     Delete
                 </Button>

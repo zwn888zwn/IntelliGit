@@ -1,5 +1,5 @@
 // Custom checkbox styled to match VS Code's native checkboxes.
-// Replaces Chakra's Checkbox to guarantee white borders on dark backgrounds.
+// Replaces Chakra's Checkbox to use theme colors without changing tree indentation.
 
 import React, { useRef, useEffect } from "react";
 
@@ -13,12 +13,12 @@ interface Props {
 }
 
 const SIZE = 14;
-const BORDER_RADIUS = 2;
+const BORDER_RADIUS = 3;
 const UNCHECKED_BG = "transparent";
-const UNCHECKED_BORDER = "rgba(206, 214, 230, 0.62)";
-const CHECKED_BG = "rgba(98, 135, 199, 0.14)";
-const CHECKED_BORDER = "#7b9fd5";
-const CHECK_COLOR = "#c8ddff";
+const UNCHECKED_BORDER = "var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground) 52%, transparent))";
+const CHECKED_BG = "var(--vscode-button-background)";
+const CHECKED_BORDER = "var(--vscode-contrastBorder, var(--vscode-button-background))";
+const CHECK_COLOR = "var(--vscode-button-foreground)";
 
 function VscCheckboxInner({
     isChecked,
@@ -81,7 +81,6 @@ function VscCheckboxInner({
                     borderRadius: BORDER_RADIUS,
                     background: filled ? CHECKED_BG : UNCHECKED_BG,
                     pointerEvents: "none",
-                    boxShadow: filled ? "inset 0 0 0 1px rgba(160, 189, 237, 0.14)" : "none",
                 }}
             >
                 {isChecked && !isIndeterminate && (

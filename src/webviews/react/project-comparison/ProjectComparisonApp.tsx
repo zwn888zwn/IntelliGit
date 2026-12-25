@@ -2,7 +2,7 @@ import "../shared/initTooltips";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Box, ChakraProvider, Flex, IconButton, Input } from "@chakra-ui/react";
-import { VscAdd, VscClose, VscRefresh } from "react-icons/vsc";
+import { VscAdd, VscChevronDown, VscClose, VscRefresh, VscSearch } from "react-icons/vsc";
 import theme from "../commit-panel/theme";
 import { getVsCodeApi } from "../shared/vscodeApi";
 import { buildFileTree, collectDirPaths, countFiles, type TreeEntry } from "../shared/fileTree";
@@ -21,7 +21,7 @@ import type {
     ProjectComparisonViewState,
 } from "./types";
 
-const INDENT_BASE = 10;
+const INDENT_BASE = 6;
 const INDENT_STEP = 16;
 
 const initialState: ProjectComparisonState = {
@@ -144,7 +144,7 @@ function App(): React.ReactElement {
             <Flex direction="column" gap="8px" p="16px" fontSize="12px">
                 <Box color="var(--vscode-descriptionForeground)" mb="4px">Compare against a branch</Box>
                 {["Working Tree", "Current Branch"].map((label, index) => (
-                    <Box key={label} as="button" py="5px" px="8px" borderRadius="4px"
+                    <Box key={label} as="button" py="5px" px="8px" borderRadius="6px"
                         bg={index ? "var(--vscode-button-secondaryBackground)" : "var(--vscode-button-background)"}
                         color={index ? "var(--vscode-button-secondaryForeground)" : "var(--vscode-button-foreground)"}
                         _hover={{ filter: "brightness(1.1)" }}
@@ -167,30 +167,34 @@ function App(): React.ReactElement {
                 py="6px"
                 borderBottom="1px solid var(--vscode-panel-border)"
             >
-                <Input
-                    type="text"
-                    aria-label="Filter files by name or path"
-                    placeholder="Filter files by name or path..."
-                    value={filterText}
-                    onChange={(event) => setFilterText(event.target.value)}
-                    onKeyDown={(event) => {
-                        if (event.key === "Escape") {
-                            event.preventDefault();
-                            setFilterText("");
-                        }
-                    }}
-                    flex={1}
-                    minW={0}
-                    h="26px"
-                    px="6px"
-                    fontSize="12px"
-                    borderRadius="3px"
-                    borderColor="var(--vscode-input-border, transparent)"
-                    bg="var(--vscode-input-background)"
-                    color="var(--vscode-input-foreground)"
-                    _placeholder={{ color: "var(--vscode-input-placeholderForeground)" }}
-                    _focusVisible={{ borderColor: "var(--vscode-focusBorder)", boxShadow: "none" }}
-                />
+                <Box flex={1} minW={0} position="relative">
+                    <Box as="span" position="absolute" top="6px" left="7px" zIndex={1}
+                        color="var(--vscode-descriptionForeground)" pointerEvents="none"><VscSearch size={14} /></Box>
+                    <Input
+                        type="text"
+                        aria-label="Filter files by name or path"
+                        placeholder="Filter files by name or path..."
+                        value={filterText}
+                        onChange={(event) => setFilterText(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                                event.preventDefault();
+                                setFilterText("");
+                            }
+                        }}
+                        flex={1}
+                        minW={0}
+                        h="26px"
+                        pl="27px" pr="6px"
+                        fontSize="12px"
+                        borderRadius="6px"
+                        borderColor="var(--vscode-input-border, transparent)"
+                        bg="var(--vscode-input-background)"
+                        color="var(--vscode-input-foreground)"
+                        _placeholder={{ color: "var(--vscode-input-placeholderForeground)" }}
+                        _focusVisible={{ borderColor: "var(--vscode-focusBorder)", boxShadow: "none" }}
+                    />
+                </Box>
                 {filterText && (
                     <Box
                         as="button"
@@ -201,14 +205,14 @@ function App(): React.ReactElement {
                         w="24px"
                         h="24px"
                         flexShrink={0}
-                        borderRadius="3px"
+                        borderRadius="6px"
                         color="var(--vscode-icon-foreground)"
                         _hover={{ bg: "var(--vscode-toolbar-hoverBackground)" }}
                     >
-                        &#215;
+                        <VscClose size={14} />
                     </Box>
                 )}
-                <Box fontSize="11px" color="var(--vscode-descriptionForeground)" flexShrink={0}>
+                <Box fontSize="11px" color="var(--vscode-descriptionForeground)" flexShrink={0} sx={{fontVariantNumeric: "tabular-nums"}}>
                     {state.files.length || (!state.isRefreshing && !state.error) ? `${filteredFiles.length} / ${state.files.length}` : null}
                 </Box>
             </Flex>
@@ -265,14 +269,18 @@ function Header({ state, tabs, id }: {
     const title = `${state.branchName} ↔ ${state.targetLabel}`;
     return (
         <Box px="8px" py="5px" borderBottom="1px solid var(--vscode-panel-border)" fontFamily={SYSTEM_FONT_STACK}>
-            <Flex align="center" gap="2px">
+            <Flex align="center" gap="4px">
                 {tabs.length > 1 ? (
-                    <select value={id} aria-label="Active comparison" title={title}
-                        onChange={event => vscode.postMessage({ type: "activate", id: event.target.value })}
-                        style={{ flex: 1, minWidth: 0, color: "var(--vscode-dropdown-foreground)", background: "var(--vscode-dropdown-background)",
-                            border: "1px solid var(--vscode-dropdown-border, transparent)", borderRadius: 4, height: 25, fontSize: 12 }}>
-                        {tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label} · {tab.repo}</option>)}
-                    </select>
+                    <Box flex={1} minW={0} position="relative">
+                        <select value={id} aria-label="Active comparison" title={title}
+                            onChange={event => vscode.postMessage({ type: "activate", id: event.target.value })}
+                            style={{ width: "100%", appearance: "none", cursor: "pointer", textOverflow: "ellipsis", color: "var(--vscode-dropdown-foreground)", background: "var(--vscode-dropdown-background)",
+                                border: "1px solid var(--vscode-dropdown-border, transparent)", borderRadius: 6, height: 26, paddingInline: "8px 24px", fontSize: 12, fontFamily: SYSTEM_FONT_STACK }}>
+                            {tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label} · {tab.repo}</option>)}
+                        </select>
+                        <Box as="span" position="absolute" pointerEvents="none" top="6px" right="6px"
+                            color="var(--vscode-icon-foreground)"><VscChevronDown size={14} /></Box>
+                    </Box>
                 ) : (
                     <Box flex={1} minW={0} isTruncated title={title} fontWeight={600} fontSize="12px">
                         {state.branchName ? title : "Compare"}
@@ -436,7 +444,9 @@ function TreeEntryRow({
                 fontSize="13px"
                 fontFamily={SYSTEM_FONT_STACK}
                 cursor="pointer"
-                role="treeitem"
+                mx="4px"
+            borderRadius="5px"
+            role="treeitem"
                 aria-expanded={isExpanded}
                 aria-level={depth + 1}
                 tabIndex={0}
@@ -540,6 +550,8 @@ function ComparisonFileRow({
             fontSize="13px"
             fontFamily={SYSTEM_FONT_STACK}
             cursor="pointer"
+            mx="4px"
+            borderRadius="5px"
             role="treeitem"
             aria-selected={isActive}
             aria-level={depth + 1}
@@ -568,7 +580,7 @@ function ComparisonFileRow({
                 overflow="hidden"
                 textOverflow="ellipsis"
                 whiteSpace="nowrap"
-                color={statusColor}
+                color={isActive ? "inherit" : statusColor}
                 textDecoration={file.status === "D" ? "line-through" : undefined}
             >
                 {fileName}

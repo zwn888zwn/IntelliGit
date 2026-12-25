@@ -284,7 +284,8 @@ export function WorktreesDialog({
                             flex: "1 1 160px",
                             minWidth: 90,
                             height: 26,
-                            padding: "2px 7px",
+                            padding: "2px 8px",
+                            borderRadius: 6,
                             color: "var(--vscode-input-foreground)",
                             background: "var(--vscode-input-background)",
                             border: "1px solid var(--vscode-input-border, transparent)",
@@ -669,10 +670,10 @@ const REPOSITORY_SELECT_STYLE: React.CSSProperties = {
     minWidth: 130,
     maxWidth: 210,
     height: 26,
-    borderRadius: 5,
+    borderRadius: 6,
     padding: "0 8px",
-    border: "1px solid var(--vscode-input-border, rgba(255,255,255,0.18))",
-    background: "var(--vscode-input-background, #2f3136)",
+    border: "1px solid var(--vscode-input-border, color-mix(in srgb, var(--vscode-foreground) 18%, transparent))",
+    background: "var(--vscode-dropdown-background, var(--vscode-input-background))",
     color: "var(--vscode-input-foreground, #d7d7d7)",
     fontSize: 12,
     fontFamily: SYSTEM_FONT_STACK,
@@ -681,9 +682,9 @@ const REPOSITORY_SELECT_STYLE: React.CSSProperties = {
 
 const ROW_BUTTON_BASE_STYLE: React.CSSProperties = {
     height: 24,
-    borderRadius: 5,
+    borderRadius: 6,
     padding: "0 8px",
-    border: "1px solid var(--vscode-button-secondaryBorder, rgba(255,255,255,0.18))",
+    border: "1px solid var(--vscode-button-secondaryBorder, color-mix(in srgb, var(--vscode-foreground) 18%, transparent))",
     fontSize: 12,
     fontFamily: SYSTEM_FONT_STACK,
 };
@@ -698,7 +699,7 @@ const ROW_OPEN_BUTTON_STYLE: React.CSSProperties = {
 
 const NEW_BUTTON_STYLE: React.CSSProperties = {
     height: 26,
-    borderRadius: 5,
+    borderRadius: 6,
     padding: "0 10px",
     border: "1px solid var(--vscode-button-background, #3478f6)",
     background: "var(--vscode-button-background, #3478f6)",
@@ -731,7 +732,7 @@ const CLOSE_BUTTON_STYLE: React.CSSProperties = {
     height: 26,
     borderRadius: 6,
     padding: "0 12px",
-    border: "1px solid var(--vscode-button-secondaryBorder, rgba(255,255,255,0.18))",
+    border: "1px solid var(--vscode-button-secondaryBorder, color-mix(in srgb, var(--vscode-foreground) 18%, transparent))",
     color: "var(--vscode-button-secondaryForeground, #d7d7d7)",
     background: "var(--vscode-button-secondaryBackground, transparent)",
     cursor: "pointer",
@@ -785,7 +786,7 @@ const BUTTON_BASE_STYLE: React.CSSProperties = {
 
 const SECONDARY_BUTTON_STYLE: React.CSSProperties = {
     ...BUTTON_BASE_STYLE,
-    border: "1px solid var(--vscode-button-secondaryBorder, rgba(255,255,255,0.18))",
+    border: "1px solid var(--vscode-button-secondaryBorder, color-mix(in srgb, var(--vscode-foreground) 18%, transparent))",
     color: "var(--vscode-button-secondaryForeground, #d7d7d7)",
     background: "var(--vscode-button-secondaryBackground, transparent)",
     cursor: "pointer",
